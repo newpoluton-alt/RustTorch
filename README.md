@@ -27,7 +27,33 @@ inference inside a Rust application. The API is evolving in the 0.x series. The
 
 ## Installation
 
-Install the 0.5 release from crates.io. Rust 1.88 or newer is required:
+Use Rust 1.88 or newer. These examples use the 0.5 API. If
+[crates.io](https://crates.io/crates/rusttorch) still lists 0.4.0, use the
+source checkout below for RMSNorm and `with_grad`. For applications staying
+on 0.4, use the [0.4 API reference](https://docs.rs/rusttorch/0.4.0).
+
+### From a source checkout
+
+Run these commands from the directory where you want both projects to live.
+Cargo will use the library and its sibling crates from the same checkout.
+
+```sh
+git clone --depth 1 --branch main https://github.com/newpoluton-alt/RustTorch.git RustTorch
+cargo install --locked --path RustTorch/crates/rusttorch-cli
+cargo new rusttorch-demo
+cd rusttorch-demo
+cargo add --path ../RustTorch
+rusttorch setup --backend auto
+```
+
+To browse the API and tutorials without installing a runtime, run
+`cargo doc -p rusttorch --no-deps --no-default-features --features doc-only --open`
+from the RustTorch checkout.
+
+### From crates.io
+
+Once both 0.5 packages appear on crates.io, start a new project with these
+commands.
 
 ```sh
 cargo install rusttorch-cli --version 0.5.0
@@ -42,10 +68,6 @@ setup can download a large LibTorch archive. Use `--backend cpu` to select CPU
 or `--backend cuda-12.6` for the managed CUDA distribution on a supported host.
 See [platform setup](docs/platform-support.md) for prerequisites and runtime
 library paths.
-
-These examples use the 0.5 API. For an older application, see the
-[0.4 documentation](https://docs.rs/rusttorch/0.4.0). To use a development
-checkout, run `cargo add rusttorch --path /absolute/path/to/RustTorch`.
 
 ## New in 0.5
 
