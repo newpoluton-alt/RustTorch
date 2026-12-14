@@ -11,14 +11,24 @@ This is the target, not a claim that all functionality is available today.
 A broad area stays partial until its remaining options and behaviors are
 verified. A symbol reexport or a matching name alone does not establish parity.
 
+## RustTorch 0.5
+
+| Capability | Status and use case |
+|---|---|
+| RMS normalization | [Train a layer or reuse a scale across blocks](training.md#normalize-token-embeddings-by-root-mean-square). The [forward and gradient comparisons](backend-parity.md) cover CPU and Apple MPS. CUDA evidence is still pending. |
+| Scoped gradients | [Differentiate one score inside an inference loop](differentiation.md#explain-one-prediction-during-inference). Both `with_grad` and `no_grad` restore the caller's recording mode when the closure returns or unwinds. |
+| Checkpoint tutorial | [Restore a model and Adam, then compare the next update](checkpoint-compatibility.md#resume-from-a-completed-update). |
+| Compatibility tooling | [Validate the API inventory, trace native calls and generate a gap report](api-census.md#find-a-binding-and-run-its-behavior-cases). A native binding alone cannot establish behavior on a device. |
+| LibTorch 2.14 | [Evaluation complete, migration pending](pytorch-2.14-migration.md). Continue using 2.13.0 until the PT2 reader and matching Rust binding are ready. |
+
 ## Available foundations
 
 - Tensor indexing, alias-aware views, normalization, least squares, signal
   filtering, sparse matrix workflows and inference quantization through LibTorch.
 - Functional scalar gradients, vector products, Jacobians, Hessians and explicit
   surrogate gradients; Normal, Bernoulli and Categorical probability utilities.
-- Dense, convolutional and transposed-convolution models; batch, instance, group
-  and layer normalization; spatial pooling; embeddings and activation layers.
+- Dense, convolutional and transposed-convolution models, batch, instance, group,
+  layer and RMS normalization, spatial pooling, embeddings and activation layers.
 - RNN, LSTM, GRU, masked multi-head attention and Transformer encoder/decoder
   layers, stacks and complete sequence-to-sequence models.
 - Configurable losses; Adam, AdamW, RMSprop, SGD, Adagrad, Adadelta and Adamax;

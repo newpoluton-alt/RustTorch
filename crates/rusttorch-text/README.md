@@ -6,7 +6,7 @@ Nothing downloads a vocabulary or model implicitly.
 
 ## Installation
 
-Enable `rusttorch = { version = "0.4", features = ["text"] }` to use
+Enable `rusttorch = { version = "0.5", features = ["text"] }` to use
 `rusttorch::text`. Direct consumers can use `rusttorch-text` with
 `download-libtorch`. Advanced tokenizer types are available through
 `rusttorch_text::tokenizers`.

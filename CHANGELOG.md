@@ -5,12 +5,20 @@ or graph-format stability.
 
 ## Unreleased
 
-- Add `nn::RmsNormConfig` and `nn::functional::rms_norm` for normalizing
-  token features, with optional learned scale and native dtype-dependent epsilon.
+## 0.5.0 - 2026-12-14
+
+- Normalize token features with [`nn::RmsNorm` and `nn::RmsNormConfig`](docs/training.md#normalize-token-embeddings-by-root-mean-square)
+  or pass an existing scale to `nn::functional::rms_norm`. CPU and Apple MPS
+  comparisons cover noncontiguous inputs, gradients and scale reset.
 - Restore the calling thread's gradient mode when a `no_grad` closure unwinds,
   including nested inference within a training loop. Use `with_grad` to
   compute an input gradient inside that inference scope.
-
+- [Restore a training checkpoint](docs/checkpoint-compatibility.md) and
+  reproduce the next Adam update in a fresh model.
+- Add [offline compatibility checks and gap reports](docs/api-census.md#find-a-binding-and-run-its-behavior-cases)
+  for native operator bindings, Rust APIs and recorded behavior by device.
+- Keep LibTorch 2.13.0 and `tch` 0.26.0. The [2.14 evaluation](docs/pytorch-2.14-migration.md)
+  found an incompatible PT2 export and an experimental Rust binding.
 - Update the pinned uv setup action in CI and release builds to retry transient
   manifest-fetch failures; preserve uv 0.12.3 and disabled dependency caching.
 

@@ -6,7 +6,7 @@ the same immutable statistics on validation, test and inference rows.
 
 ## Installation
 
-Enable `rusttorch = { version = "0.4", features = ["tabular"] }` for CSV/JSONL,
+Enable `rusttorch = { version = "0.5", features = ["tabular"] }` for CSV/JSONL,
 or add `columnar` for Arrow/Parquet. Direct package users select `arrow` or
 `parquet` separately. CSV users do not compile the columnar stack. All tensor
 packages share the existing LibTorch runtime.

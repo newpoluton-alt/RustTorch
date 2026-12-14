@@ -10,7 +10,7 @@ shape and meaning.
 
 ```toml
 [dependencies]
-rusttorch = { version = "0.4", features = ["vision", "audio", "text", "tabular", "download-libtorch"] }
+rusttorch = { version = "0.5", features = ["vision", "audio", "text", "tabular", "download-libtorch"] }
 ```
 
 All tensor packages use LibTorch **2.13.0**. Install it through

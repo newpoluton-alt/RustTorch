@@ -6,13 +6,13 @@ the supported baseline. The package does not download or bundle FFmpeg.
 
 ## Installation
 
-Use `rusttorch = { version = "0.4", features = ["codec"] }` for system linking
+Use `rusttorch = { version = "0.5", features = ["codec"] }` for system linking
 and `rusttorch::codec`, or use the direct package:
 
 ```toml
 [dependencies]
-rusttorch-codec = { version = "0.4", features = ["system", "download-libtorch"] }
-rusttorch-data = "0.4"
+rusttorch-codec = { version = "0.5", features = ["system", "download-libtorch"] }
+rusttorch-data = "0.5"
 ```
 
 ## Features

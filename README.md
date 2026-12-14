@@ -27,13 +27,13 @@ inference inside a Rust application. The API is evolving in the 0.x series. The
 
 ## Installation
 
-Install the 0.4 release from crates.io. Rust 1.88 or newer is required:
+Install the 0.5 release from crates.io. Rust 1.88 or newer is required:
 
 ```sh
-cargo install rusttorch-cli --version 0.4.0
+cargo install rusttorch-cli --version 0.5.0
 cargo new rusttorch-demo
 cd rusttorch-demo
-cargo add rusttorch@0.4
+cargo add rusttorch@0.5
 rusttorch setup --backend auto
 ```
 
@@ -43,9 +43,18 @@ or `--backend cuda-12.6` for the managed CUDA distribution on a supported host.
 See [platform setup](docs/platform-support.md) for prerequisites and runtime
 library paths.
 
-These examples use the 0.4 API. For an older application, see the
-[0.2 documentation](https://docs.rs/rusttorch/0.2.0). To use a development
+These examples use the 0.5 API. For an older application, see the
+[0.4 documentation](https://docs.rs/rusttorch/0.4.0). To use a development
 checkout, run `cargo add rusttorch --path /absolute/path/to/RustTorch`.
+
+## New in 0.5
+
+| What you want to do | Where to start |
+|---|---|
+| Normalize each token before attention | [Build a trainable `RmsNorm`](docs/training.md#normalize-token-embeddings-by-root-mean-square) or [share a scale with `functional::rms_norm`](docs/training.md#share-a-scale-between-two-feature-streams). |
+| Explain a prediction without recording the whole validation loop | [Nest `with_grad` inside `no_grad`](docs/differentiation.md#explain-one-prediction-during-inference). Both restore the previous recording mode on return or panic unwinding. |
+| Resume a training job | [Save a checkpoint and verify the next Adam update](docs/checkpoint-compatibility.md#resume-from-a-completed-update). |
+| Check whether a model can be ported | [Trace a native operator and report missing APIs or untested devices](docs/api-census.md#find-a-binding-and-run-its-behavior-cases). |
 
 ## Example: train a regressor
 
@@ -135,7 +144,7 @@ checkpoint/resume combinations.
 
 | Need | RustTorch API |
 |---|---|
-| Tensor math and gradients | `Tensor`, `Kind`, `no_grad`, and fallible tensor operations |
+| Tensor math and gradients | `Tensor`, `Kind`, `no_grad`, `with_grad`, and fallible tensor operations |
 | Dense models | `nn::Linear`, `Sequential`, ReLU, GELU, Dropout, and Flatten |
 | Spatial features and upsampling | Conv1d/2d/3d, transposed convolution, max/average/adaptive pooling |
 | Feature normalization | LayerNorm, BatchNorm, InstanceNorm, GroupNorm, and [RmsNorm for token embeddings](docs/training.md#normalize-token-embeddings-by-root-mean-square) |
@@ -157,7 +166,7 @@ and enable `doc-only`. **`doc-only` cannot run a model.**
 
 ```toml
 [dependencies]
-rusttorch = { version = "0.4", default-features = false, features = ["doc-only"] }
+rusttorch = { version = "0.5", default-features = false, features = ["doc-only"] }
 ```
 
 Optional features enable data formats without changing existing tensor/model imports:
@@ -172,7 +181,7 @@ Optional features enable data formats without changing existing tensor/model imp
 | `codec` | Timestamped CPU audio/video from installed FFmpeg 8 | `rusttorch::codec` |
 | `full` | All of the above, including native codec linking | All domain APIs |
 
-For example, `cargo add rusttorch@0.4 --features vision,text` enables image and
+For example, `cargo add rusttorch@0.5 --features vision,text` enables image and
 text pipelines. Each package also works directly with `rusttorch-data` and
 `rusttorch-core`. Follow the [domain guide](docs/domain-data.md) for complete
 examples, supported formats, finite input limits and native linking choices.
@@ -185,6 +194,11 @@ Python training loop. You can use the managed download, an installed LibTorch
 selected with `LIBTORCH`, or Python `torch` 2.13.0 selected with
 `LIBTORCH_USE_PYTORCH=1`. The platform loader must find the selected shared
 libraries when your executable runs.
+
+Keep **LibTorch 2.13.0** for this release. The [2.14 evaluation](docs/pytorch-2.14-migration.md)
+reproduced a training update after checkpoint restore on Linux, macOS and
+Windows. The current PT2 reader rejects the new export format and the matching
+Rust binding is still experimental.
 
 `DeviceSpec::Auto` selects CUDA, then MPS, then CPU according to runtime
 availability. An explicit unavailable device returns an error. Consult the
