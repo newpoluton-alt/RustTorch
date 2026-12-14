@@ -14,7 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # VS 2026's STL requires Clang 22, while the image provides clang-cl 20.
+        os: [ubuntu-latest, macos-latest, windows-2022]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,7 +61,8 @@ jobs:
         shell: pwsh
         run: |
           "CXX=clang-cl" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "CXXFLAGS=$env:CXXFLAGS /EHsc" | Out-File -FilePath $env:GITHUB_ENV -Append
+          # Keep C++20 for LibTorch but parse torch-sys's `module` typedef as an identifier.
+          "CXXFLAGS=$env:CXXFLAGS /EHsc /clang:-Xclang /clang:-fno-cxx-modules" | Out-File -FilePath $env:GITHUB_ENV -Append
           # This upstream MSBuild-only option is ignored by cl.exe, not Clang.
           "CCC_OVERRIDE_OPTIONS=x/p:DefineConstants=GLOG_USE_GLOG_EXPORT" | Out-File -FilePath $env:GITHUB_ENV -Append
           "VIRTUAL_ENV=$PWD/.venv" | Out-File -FilePath $env:GITHUB_ENV -Append
