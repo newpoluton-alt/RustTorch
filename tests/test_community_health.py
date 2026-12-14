@@ -799,14 +799,14 @@ class CommunityHealthTests(unittest.TestCase):
                     package == "rusttorch-cli"
                 )
                 self.assertEqual(selected_commands, 1)
-        cli_job = text.split("  cli:\n", 1)[1].split("\n  required:", 1)[0]
+        cli_job = text.split("  cli:\n", 1)[1].split("\n  loader-platform:", 1)[0]
         for operating_system in ("ubuntu-latest", "macos-latest", "windows-latest"):
             self.assertIn(operating_system, cli_job)
         self.assertIn("cargo test -p rusttorch-cli --all-targets --locked", cli_job)
         platform_job = text.split("  loader-platform:\n", 1)[1].split(
             "\n  loader-stress:", 1
         )[0]
-        for operating_system in ("ubuntu-latest", "macos-latest", "windows-latest"):
+        for operating_system in ("ubuntu-latest", "macos-latest", "windows-2022"):
             self.assertIn(operating_system, platform_job)
         self.assertIn(".venv/Scripts/python.exe", platform_job)
         self.assertIn("DYLD_LIBRARY_PATH", platform_job)
@@ -858,6 +858,7 @@ class CommunityHealthTests(unittest.TestCase):
     def test_domain_runtime_and_docs_features_remain_release_gates(self) -> None:
         text = self.read(".github/workflows/ci.yml")
         quality = text.split("  quality:\n", 1)[1].split("\n  msrv:", 1)[0]
+        self.assertRegex(quality, r"(?m)^    runs-on: ubuntu-24\.04$")
         for command in (
             'python3 scripts/build-ffmpeg.py --prefix "$RUNNER_TEMP/rusttorch-ffmpeg"',
             "cargo clippy --workspace --all-targets --locked --features rusttorch/full -- -D warnings",
