@@ -12,6 +12,9 @@ Capture a checkpoint after an optimizer update. Save to a fresh path each time.
 `checkpoint::save` atomically publishes the model's SafeTensors weights, typed
 optimizer state and your JSON-serializable progress in one file. Recreate the
 same parameter names, shapes, dtypes and optimizer groups when restoring.
+This example saves after step one, then runs step two twice on the same input.
+Matching predictions after step two check that Adam continued from the saved
+state as well as restoring the model weights.
 
 ```rust
 use rusttorch::{
@@ -25,19 +28,26 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let model = build()?;
     let mut optimizer = Adam::builder().build(model.var_store())?;
     let input = Tensor::from_slice(&[1.0_f32, 2.0]).reshape([1, 2]);
-    let loss = model.forward(&input)?.square().mean(rusttorch::Kind::Float);
-    optimizer.backward_step(&loss)?;
-    let expected = model.forward(&input)?;
+    let loss = |net: &Sequential| -> rusttorch::Result<Tensor> {
+        Ok(net.forward(&input)?.f_square()?.f_mean(rusttorch::Kind::Float)?)
+    };
+    optimizer.backward_step(&loss(&model)?)?;
 
     let path = std::env::temp_dir().join(format!("rusttorch-resume-{}.rtckpt", std::process::id()));
     let limits = CheckpointLimits::default();
     checkpoint::save(&path, model.var_store(), &mut optimizer, &1_u64, limits)?;
 
+    // Continue the original run for one more step.
+    optimizer.backward_step(&loss(&model)?)?;
+    let expected = model.forward(&input)?;
+
+    // Repeat that step in a fresh model and optimizer.
     let resumed = build()?;
     let mut optimizer = Adam::builder().build(resumed.var_store())?;
     let checkpoint = TrainingCheckpoint::<u64>::read(&path, limits)?;
     let completed_updates = checkpoint.restore(resumed.var_store(), &mut optimizer)?;
     assert_eq!(completed_updates, 1);
+    optimizer.backward_step(&loss(&resumed)?)?;
     assert!(expected.f_equal(&resumed.forward(&input)?)?);
     std::fs::remove_file(path)?;
     Ok(())

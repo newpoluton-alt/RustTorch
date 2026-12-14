@@ -190,9 +190,13 @@ mkdir -p target
 | `python_dependency` | A Python-only ledger disposition or an explicit Python interoperability route/profile. |
 | `without_behavior_case` | An exact identity with no case in the new behavior matrix. Existing family tests are cataloged separately in the canonical ledger. |
 
-The initial [behavior matrix](../compat/pytorch_behavior.toml) exercises repeated
+The [behavior matrix](../compat/pytorch_behavior.toml) exercises repeated
 row selection in forward and backward, and checks what happens when an index
-tensor has a floating-point dtype. Each case names its Rust and Python tests,
+tensor has a floating-point dtype. The [RMSNorm case](../compat/results/rms-norm-macos-arm64.json)
+compares module and functional outputs for noncontiguous tokens, gradients
+of the input and scale, and the scale after reset. CPU and MPS passed.
+Look for this case under `untested_hardware` when planning a CUDA port.
+Each case names its Rust and Python tests,
 input options, observations, tolerances, documentation and device obligations.
 Run the pair against the installed runtime to capture the output, metadata and
 device on each available backend. The full Python parity gate also runs it.

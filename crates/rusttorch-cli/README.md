@@ -6,8 +6,8 @@
 project after adding the RustTorch library dependency:
 
 ```sh
-cargo install rusttorch-cli --version 0.4.0
-cargo add rusttorch@0.4
+cargo install rusttorch-cli --version 0.5.0
+cargo add rusttorch@0.5
 rusttorch setup --backend auto
 cargo run
 ```

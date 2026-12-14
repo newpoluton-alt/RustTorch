@@ -7,7 +7,7 @@ layout and a finite time origin.
 
 ## Installation
 
-Enable `rusttorch = { version = "0.4", features = ["audio"] }` for
+Enable `rusttorch = { version = "0.5", features = ["audio"] }` for
 `rusttorch::audio`, or install `rusttorch-audio` directly with its
 `download-libtorch` feature. The default decoder profile is Rust-native WAV/PCM
 and FLAC; it does not require FFmpeg. The optional `codec` dependency exposes the

@@ -13,6 +13,8 @@
 //! | --- | --- |
 //! | Index, reshape, normalize or analyze numerical data | [`tensor`], [`tutorials::tensors`] |
 //! | Compute sensitivities or higher-order derivatives | [`autograd`], [`tutorials::differentiation`] |
+//! | Explain a prediction during inference | [`no_grad`], [`with_grad`], [scoped gradient example](tutorials::differentiation#explain-one-prediction-during-inference) |
+//! | Normalize token embeddings or share a scale between blocks | [`nn::RmsNorm`], [`nn::RmsNormConfig`], [`nn::functional::rms_norm`], [training example](tutorials::training#normalize-token-embeddings-by-root-mean-square) |
 //! | Sample noise, latent variables or class labels | [`distributions`] |
 //! | Build a model from layers | [`nn::Sequential`], [`nn::Module`] |
 //! | Extract image features | [`nn::Conv2d`], [`nn::BatchNorm2d`], [`nn::AdaptiveAvgPool2d`] |
@@ -36,7 +38,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! rusttorch = { version = "0.4", features = ["vision", "audio", "text", "columnar"] }
+//! rusttorch = { version = "0.5", features = ["vision", "audio", "text", "columnar"] }
 //! ```
 //!
 //! `vision` loads images and typed annotations; `audio` turns waveforms into
@@ -106,8 +108,10 @@
 //! ```
 //!
 //! [`nn::Sequential::eval`] changes layer behavior, such as disabling dropout.
-//! [`no_grad`] separately disables gradient recording during inference. New
-//! sequential models start in training mode.
+//! [`no_grad`] separately disables gradient recording during inference.
+//! Use [`with_grad`] inside it to record just the computation you want to
+//! differentiate. Both restore the calling thread's previous mode on return
+//! or panic unwinding. New sequential models start in training mode.
 //!
 //! # Save and restore weights
 //!
@@ -137,6 +141,7 @@
 //!
 //! Use a path ending in `.safetensors`, such as `regressor.safetensors`.
 //! [`interop::StateDictMapping`] handles files whose parameter names differ.
+//! To resume training, [save a checkpoint and verify the next Adam update](tutorials::checkpoints#resume-from-a-completed-update).
 //!
 //! # Devices and installation
 //!
@@ -145,10 +150,20 @@
 //! requests return an error if unavailable. Create or move inputs onto
 //! [`nn::Sequential::device`] before passing them to the model.
 //!
-//! RustTorch requires a compatible LibTorch runtime. See the
+//! RustTorch 0.5 uses **LibTorch 2.13.0**. Keep this version when exporting
+//! PT2 models. The [2.14 evaluation](https://github.com/newpoluton-alt/RustTorch/blob/main/docs/pytorch-2.14-migration.md)
+//! found an incompatible PT2 export and a pending Rust binding release. See the
 //! [installation guide](https://github.com/newpoluton-alt/RustTorch#installation)
-//! for setup, and the [repository documentation](https://github.com/newpoluton-alt/RustTorch/tree/main/docs)
-//! for additional guides and the feature roadmap.
+//! for setup.
+//!
+//! # Check an operator before porting a model
+//!
+//! Find the Rust API and tested options in the [coverage table](https://github.com/newpoluton-alt/RustTorch/blob/main/docs/api-coverage.md).
+//! For example, the [RMSNorm comparison](https://github.com/newpoluton-alt/RustTorch/blob/main/docs/backend-parity.md)
+//! checks forward values and gradients on CPU and Apple MPS. CUDA remains
+//! untested for this case. The [compatibility guide](https://github.com/newpoluton-alt/RustTorch/blob/main/docs/api-census.md#find-a-binding-and-run-its-behavior-cases)
+//! shows how to trace an operator to its native implementation and generate
+//! a JSON report of missing APIs, failed comparisons and untested devices.
 
 #![deny(missing_docs)]
 

@@ -31,6 +31,9 @@
 //!
 //! Use [`no_grad`] or [`no_grad_guard`] for calculations that do not need a
 //! gradient graph, such as prediction and manual parameter updates.
+//! To explain one prediction, recompute its score inside [`with_grad`].
+//! Both closure APIs restore the previous recording mode on the calling thread
+//! when they return or unwind. See the [nested example](with_grad).
 //!
 //! # Select a compute device
 //!

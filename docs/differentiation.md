@@ -4,6 +4,43 @@ Use gradients to train parameters, measure how predictions react to inputs, or
 optimize a continuous latent variable. These examples run on CPU and use
 fallible RustTorch APIs so native operation errors reach the caller.
 
+## Explain one prediction during inference
+
+Suppose a scoring service ranks inputs by their squared length. Most requests
+only need the score. For an explanation, recompute that one score inside
+`with_grad` and ask how each input feature changes it. The original prediction
+has no recorded graph, so enabling gradients after computing it cannot recover
+its derivatives.
+
+```rust
+use rusttorch::{Kind, Result, Tensor, no_grad, with_grad};
+
+fn main() -> Result<()> {
+    let input = Tensor::from_slice(&[3_f32, 4.]).set_requires_grad(true);
+    let score = || input.f_square()?.f_sum(Kind::Float);
+
+    no_grad(|| -> Result<()> {
+        let prediction = score()?;
+        assert_eq!(prediction.double_value(&[]), 25.0);
+        assert!(!prediction.requires_grad());
+
+        let tracked = with_grad(score)?;
+        tracked.f_backward()?;
+        assert_eq!(Vec::<f32>::try_from(input.grad())?, [6., 8.]);
+        assert!(!score()?.requires_grad());
+        Ok(())
+    })?;
+    assert!(score()?.requires_grad());
+    Ok(())
+}
+```
+
+Both closures restore the calling thread's previous recording mode on return,
+including an error return or a panic that unwinds the stack. They leave the
+model's training or evaluation mode unchanged. Use `model.eval()` separately
+to disable dropout. For repeated explanations, use a fresh input or the
+gradient function below to avoid accumulating old gradients.
+
 ## Get a gradient without changing training buffers
 
 A scalar gradient answers how much a loss changes when each input changes.

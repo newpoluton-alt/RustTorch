@@ -31,7 +31,7 @@ default-members = ["."]
 resolver = "2"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.88"
 repository = "https://github.com/newpoluton-alt/RustTorch"
@@ -45,13 +45,13 @@ rand_chacha = "0.3"
 crossbeam-channel = "0.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-rusttorch-core = { version = "=0.4.0", path = "crates/rusttorch-core", default-features = false }
-rusttorch-data = { version = "=0.4.0", path = "crates/rusttorch-data", default-features = false }
-rusttorch-vision = { version = "=0.4.0", path = "crates/rusttorch-vision", default-features = false }
-rusttorch-codec = { version = "=0.4.0", path = "crates/rusttorch-codec", default-features = false }
-rusttorch-audio = { version = "=0.4.0", path = "crates/rusttorch-audio", default-features = false }
-rusttorch-text = { version = "=0.4.0", path = "crates/rusttorch-text", default-features = false }
-rusttorch-tabular = { version = "=0.4.0", path = "crates/rusttorch-tabular", default-features = false }
+rusttorch-core = { version = "=0.5.0", path = "crates/rusttorch-core", default-features = false }
+rusttorch-data = { version = "=0.5.0", path = "crates/rusttorch-data", default-features = false }
+rusttorch-vision = { version = "=0.5.0", path = "crates/rusttorch-vision", default-features = false }
+rusttorch-codec = { version = "=0.5.0", path = "crates/rusttorch-codec", default-features = false }
+rusttorch-audio = { version = "=0.5.0", path = "crates/rusttorch-audio", default-features = false }
+rusttorch-text = { version = "=0.5.0", path = "crates/rusttorch-text", default-features = false }
+rusttorch-tabular = { version = "=0.5.0", path = "crates/rusttorch-tabular", default-features = false }
 
 [features]
 default = ["download-libtorch"]

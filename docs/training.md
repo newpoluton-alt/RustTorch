@@ -51,11 +51,35 @@ fn main() -> Result<()> {
 }
 ```
 
-Use `.elementwise_affine(false)` to normalize without learned parameters, or
-call `nn::functional::rms_norm(&input, &[2], Some(&scale), None)` to share a
-scale tensor across blocks. The final input dimensions and the scale's
-shape must both match `normalized_shape`. Omit the explicit epsilon to select
-the native computation dtype's machine epsilon.
+Use `.elementwise_affine(false)` to normalize without learned parameters.
+Choose `LayerNorm` when you also want to subtract each vector's mean.
+
+### Share a scale between two feature streams
+
+Use `nn::functional::rms_norm` when two branches need the same scale. In this
+example the second feature contributes half as much in both branches. Each
+row is normalized independently, so changing one row's magnitude leaves the
+other rows alone.
+
+```rust
+use rusttorch::{Result, Tensor, nn::functional::rms_norm};
+
+fn main() -> Result<()> {
+    let scale = Tensor::from_slice(&[1_f32, 0.5]);
+    let normalize = |x: &Tensor| rms_norm(x, &[2], Some(&scale), Some(1e-6));
+    let query = normalize(&Tensor::from_slice(&[3_f32, -3.]).reshape([1, 2]))?;
+    let key = normalize(&Tensor::from_slice(&[4_f32, 4.]).reshape([1, 2]))?;
+    assert!((query.double_value(&[0, 1]) + 0.5).abs() < 1e-5);
+    assert!((key.double_value(&[0, 1]) - 0.5).abs() < 1e-5);
+    Ok(())
+}
+```
+
+The functional call uses the supplied tensor directly. To learn a shared
+scale, register it once in the model's parameter store and pass it to both
+calls. The final input dimensions and the scale's shape must both match
+`normalized_shape`. Pass `None` for the scale to skip multiplication or
+`None` for epsilon to use the native computation dtype's machine epsilon.
 
 ## Build a model with a residual connection
 

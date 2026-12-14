@@ -7,13 +7,13 @@ EXIF orientation, color-profile conversion or automatic normalization.
 
 ## Installation
 
-Install through `rusttorch = { version = "0.4", features = ["vision"] }`, which
+Install through `rusttorch = { version = "0.5", features = ["vision"] }`, which
 exposes `rusttorch::vision`, or use the package directly:
 
 ```toml
 [dependencies]
-rusttorch-vision = { version = "0.4", features = ["download-libtorch"] }
-rusttorch-data = "0.4"
+rusttorch-vision = { version = "0.5", features = ["download-libtorch"] }
+rusttorch-data = "0.5"
 ```
 
 The package uses the same LibTorch runtime as the rest of RustTorch. PNG/JPEG
