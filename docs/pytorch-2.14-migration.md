@@ -1,6 +1,6 @@
 # PyTorch 2.14 migration decision
 
-**Keep RustTorch on LibTorch 2.13.0 and `tch` 0.26.0.** The 2.14 candidate trained a model and restored its next update on macOS and Linux arm64. The existing PT2 importer rejects a 2.14 export, Windows execution is outstanding, and the matching Rust binding is an experimental Git revision. These are release blockers. The qualification branch contains the candidate dependency locks and three-platform smoke test. [Qualification commit](https://github.com/newpoluton-alt/RustTorch/commit/18f0edba544b8839a38e0eed46feca32b5644e52)
+**Keep RustTorch on LibTorch 2.13.0 and `tch` 0.26.0.** The 2.14 candidate trained a model and reproduced its next update after checkpoint restore on Linux, macOS and Windows. Two release blockers remain. The existing PT2 importer rejects a 2.14 export, and the matching Rust binding is an experimental Git revision. The qualification branch contains the candidate dependency locks and three-platform smoke test. [Qualification commit](https://github.com/newpoluton-alt/RustTorch/commit/fba4aaeb3602bcbcff0184ca52f6f340860f0006)
 
 ## Source and binary inputs
 
@@ -47,11 +47,15 @@ Both wheels could export and reload a one-input ReLU on CPU, producing `[0, 2]` 
 |---|---|
 | macOS 27 arm64, CPython 3.14.7, Rust 1.88.0, Apple Clang 21 | Passed |
 | Linux 6.12.76 arm64 VM, glibc 2.36, GCC 12.2, CPython 3.14.7, Rust 1.88.0, 2.14.0+cpu | Passed |
-| Windows x64 and hosted Linux x64 | Unverified. GitHub rejected the matrix before the jobs started because of account billing. |
+| Ubuntu 26.04 x64, CPython 3.14.10, Rust 1.88.0, 2.14.0+cpu | [Passed](https://github.com/newpoluton-alt/RustTorch/actions/runs/49221665453/job/151424469194) |
+| macOS 26.7.3 arm64, CPython 3.14.10, Rust 1.88.0, 2.14.0 | [Passed](https://github.com/newpoluton-alt/RustTorch/actions/runs/49221665453/job/151424469028) |
+| Windows Server 2022 x64, CPython 3.14.10, Rust 1.88.0, 2.14.0+cpu | [Passed](https://github.com/newpoluton-alt/RustTorch/actions/runs/49221665453/job/151424469347) |
 
-The example tests backward, an optimizer update, serialization of RustTorch model and training state, and continuation from the saved epoch. The resumed update reproduced the weights, optimizer moments, schedule and scale. Inter-version checkpoint import, general Python pickle, compiled packages, accelerator execution and multi-node training remain separate obligations. [Training/checkpoint example](../examples/training_checkpoint.rs), [three-OS qualification run](https://github.com/newpoluton-alt/RustTorch/actions/runs/44619597057)
+The first hosted Windows build failed because the Visual Studio 2026 standard library required Clang 22 and Clang parsed the binding's `module` type alias as a C++ module declaration. The qualification workflow now uses Visual Studio 2022 with `clang-cl` and disables C++ module parsing while keeping C++20 enabled. The December 14 run verified the wheel revision and binding commit on all three hosted systems before training. [Original Windows build log](https://github.com/newpoluton-alt/RustTorch/actions/runs/44619597057/job/151421822527)
 
-The published `torch-sys` 0.26.0 build targets PyTorch 2.13.0. The published 0.27.0 build targets 2.15.0. The candidate Git revision for upstream PR #1072 declares package version 0.27.0 but targets 2.14.0 and requests C++20. The experiment pins its full Git revision for both Rust crates and keeps the native version check enabled. Migrating the nine published RustTorch crates needs a publishable matching binding, successful Windows and release CI qualification, versioned evidence for changed behavior, and a reviewed archive migration. [0.26.0 build script](https://github.com/LaurentMazare/tch-rs/blob/4227b89b72059b0651ff83a38637693574e0a2d6/torch-sys/build.rs), [published 0.27.0 build script](https://github.com/LaurentMazare/tch-rs/blob/14a568ac3122eb4e387bce934ed91f82adde9edf/torch-sys/build.rs), [2.14 candidate build script](https://github.com/RikHeijdens/tch-rs/blob/b75d71aa421ab38983184bd71cd1708dac669fc8/torch-sys/build.rs), [upstream PR #1072](https://github.com/LaurentMazare/tch-rs/pull/1072)
+The example tests backward, an optimizer update, serialization of RustTorch model and training state, and continuation from the saved epoch. The resumed update reproduced the weights, optimizer moments, schedule and scale. Inter-version checkpoint import, general Python pickle, compiled packages, accelerator execution and multi-node training remain separate obligations. [Training/checkpoint example](../examples/training_checkpoint.rs), [three-OS qualification run](https://github.com/newpoluton-alt/RustTorch/actions/runs/49221665453)
+
+The published `torch-sys` 0.26.0 build targets PyTorch 2.13.0. The published 0.27.0 build targets 2.15.0. The candidate Git revision for upstream PR #1072 declares package version 0.27.0 but targets 2.14.0 and requests C++20. The experiment pins its full Git revision for both Rust crates and keeps the native version check enabled. Migrating the nine published RustTorch crates needs a publishable matching binding, full release CI qualification, versioned evidence for changed behavior, and a reviewed archive migration. [0.26.0 build script](https://github.com/LaurentMazare/tch-rs/blob/4227b89b72059b0651ff83a38637693574e0a2d6/torch-sys/build.rs), [published 0.27.0 build script](https://github.com/LaurentMazare/tch-rs/blob/14a568ac3122eb4e387bce934ed91f82adde9edf/torch-sys/build.rs), [2.14 candidate build script](https://github.com/RikHeijdens/tch-rs/blob/b75d71aa421ab38983184bd71cd1708dac669fc8/torch-sys/build.rs), [upstream PR #1072](https://github.com/LaurentMazare/tch-rs/pull/1072)
 
 ## Reproduce the comparison
 
@@ -63,7 +67,7 @@ git clone --depth 1 --branch v2.14.0 https://github.com/pytorch/pytorch.git "$wo
 git -C "$work/release" fetch --depth 1 origin 08187d9e0fba026dc8217405802ab5381dc88d90
 git -C "$work/release" worktree add --detach "$work/wheel-source" 08187d9e0fba026dc8217405802ab5381dc88d90
 git clone --single-branch --branch test/qualify-libtorch-214 https://github.com/newpoluton-alt/RustTorch.git "$work/probe"
-git -C "$work/probe" checkout --detach 18f0edba544b8839a38e0eed46feca32b5644e52
+git -C "$work/probe" checkout --detach fba4aaeb3602bcbcff0184ca52f6f340860f0006
 uv sync --locked --project "$work/probe" --python 3.14.7
 
 "$work/probe/.venv/bin/python" scripts/compare-pytorch-schemas.py \
