@@ -36,7 +36,7 @@ been shown to exist or be safe.
 
 The eight earlier milestones document the releases through 0.4.0. Tracking issue [#27](https://github.com/newpoluton-alt/RustTorch/issues/27) records program ownership and the reproduced baseline.
 
-## Implementation record, November 2026
+## Implementation record, December 2026
 
 - W1 A/B and W14 E have implementation and local test evidence. Use the [shipping census guide](../../api-census.md#find-a-binding-and-run-its-behavior-cases) for exact binding routes, reproducible gaps, and how to run each device case.
 - W1 C produced a [migration decision](../../pytorch-2.14-migration.md). The available wheels identify a different source commit from the release tag. RustTorch continues shipping the 2.13 reference.
@@ -208,8 +208,8 @@ delta and a tested runtime/binding combination, or explicit blocking evidence.
   removed/changed entries; a complete 2.13 map alone cannot satisfy it.
 - [x] Verify the candidate binding's required LibTorch version and minimum
   Rust/C++ toolchain. Do not use a version-check bypass as the solution.
-- [ ] Run tensor creation/backward, a model update, save/load and native linkage
-  on Linux, macOS and Windows. Record failed/unsupported configurations.
+- [x] Run tensor creation/backward, a model update, save/load and native linkage
+  on Linux, macOS and Windows. [All three passed the checkpoint test](https://github.com/newpoluton-alt/RustTorch/actions/runs/49221665453).
 - [x] Decide from evidence: upgrade all related pins atomically, upstream the
   missing binding patch, or keep the upgrade blocked while 2.13 work continues.
 - [ ] For an upgrade, run the full contribution/parity/doc/package gates and

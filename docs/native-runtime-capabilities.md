@@ -62,7 +62,9 @@ cmake --build "$probe_build" --parallel 3
 ctest --test-dir "$probe_build" --output-on-failure
 ```
 
-All six CTest cases passed on macOS arm64, including the peer-loss and recovery scenario. The two default tests also passed on Linux arm64 with GCC 12.2.0, CMake 3.25.1 and the pinned 2.13.0 CPU wheel. Windows execution awaits the hosted runner. One clean three-job Ninja build of the
+All six CTest cases passed on macOS arm64, including the peer-loss and recovery scenario. The two default tests also passed on Linux arm64 with GCC 12.2.0, CMake 3.25.1 and the pinned 2.13.0 CPU wheel. The hosted CPU and stable ABI tests passed on Windows Server 2022 x64, Linux x64 and macOS arm64. [Three-platform CI run](https://github.com/newpoluton-alt/RustTorch/actions/runs/49221642640)
+
+One clean three-job Ninja build of the
 four probe executables took 4.5 seconds on this host after configuration.
 Before adding the peer-loss scenario, the executables totaled 1,697,456 bytes; the locally generated model occupied
 329,465 bytes. Cargo builds no probe code. These measurements exclude the
