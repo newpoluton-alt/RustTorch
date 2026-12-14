@@ -2,8 +2,12 @@
 
 ## Installation
 
-`rusttorch-cli` installs the `rusttorch` bootstrap command. Run it in a Cargo
-project after adding the RustTorch library dependency:
+`rusttorch-cli` installs the `rusttorch` bootstrap command. If crates.io still
+lists 0.4.0, use the [source installation guide](https://github.com/newpoluton-alt/RustTorch#from-a-source-checkout)
+to build the CLI and library from the same checkout.
+
+Once the 0.5 packages are available on crates.io, run these commands inside
+your Cargo project.
 
 ```sh
 cargo install rusttorch-cli --version 0.5.0
