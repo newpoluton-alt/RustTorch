@@ -171,6 +171,10 @@ frontend. Some generated wrappers supply fixed defaults for native parameters.
 The [binding manifest](../compat/pytorch_bindings.toml) also records hand-audited
 Rust frontends, non-object capabilities and the reason for each unresolved group.
 The source commits, compiler and trace generation method are recorded there.
+Manual routes identify a source commit. A local Rust implementation added
+together with its route may instead use `source_sha256` for the source file,
+with CRLF normalized to LF. The offline check rejects stale file hashes and
+requires each cited integration test to use the exact Rust path.
 
 For a reproducible list of open work, run the offline checker from the repository
 root. Create the output directory on a fresh checkout. The JSON lists exact identities or case/device pairs. Groups can overlap.
@@ -190,12 +194,33 @@ mkdir -p target
 | `python_dependency` | A Python-only ledger disposition or an explicit Python interoperability route/profile. |
 | `without_behavior_case` | An exact identity with no case in the new behavior matrix. Existing family tests are cataloged separately in the canonical ledger. |
 
-The [behavior matrix](../compat/pytorch_behavior.toml) exercises repeated
-row selection in forward and backward, and checks what happens when an index
-tensor has a floating-point dtype. The [RMSNorm case](../compat/results/rms-norm-macos-arm64.json)
-compares module and functional outputs for noncontiguous tokens, gradients
-of the input and scale, and the scale after reset. CPU and MPS passed.
-Look for this case under `untested_hardware` when planning a CUDA port.
+The [behavior matrix](../compat/pytorch_behavior.toml) records paired runs
+separately from ordinary Rust tests and the broader Python fixture suite.
+
+| Saved observations | What the pair checks | Devices measured |
+|---|---|---|
+| [Row selection](../compat/results/index-select-macos-arm64.json) | Repeated row gradients and rejection of floating-point indices | CPU and MPS |
+| [RMSNorm](../compat/results/rms-norm-macos-arm64.json) | Noncontiguous token features, scale reset, input and scale gradients | CPU and MPS |
+| [Training operations](../compat/results/training-macos-arm64-cpu.json) | Gather, group sums, masked replacement, nested gradient scopes, linear projection, ReLU, flatten, exact and tanh GELU, dropout, three losses and three distributions | CPU |
+| [Pointwise operations](../compat/results/pointwise-macos-arm64-cpu.json) | 113 functions and 79 tensor methods or properties. All 192 pairs check values and metadata, and 175 check all input derivatives. | CPU |
+| [Layouts](../compat/results/layouts-macos-arm64-cpu.json) | 20 checks for compressed and COO sparse tensors, nested sequences, complex views and quantization | CPU |
+
+Cases marked `grouped = true` share a process for each device and Rust/Python
+test pair. Each side must return the exact set of requested IDs. Each case
+keeps its own output, tolerance, source fingerprint and hardware status.
+The runner isolates operator failures by retrying smaller groups. An unavailable
+device never supplies a passing measurement.
+
+The training run compares Float32 values, shapes and strides. It includes
+zero-scale Normal and out-of-range dropout errors. The test host exposed
+neither MPS nor CUDA. Eleven layout cases have no applicable pinned MPS
+kernel. These are tracked separately from device tests awaiting execution. A CPU
+rerun never replaces prior accelerator observations for an unchanged case.
+For example, the `distributions` ledger row indexes the canonical
+`torch.distributions.normal.Normal.log_prob` alongside the class alias used
+in Python examples. Its paired case checks broadcast scores and gradients.
+Sampling has separate Rust and CPU reference tests.
+
 Each case names its Rust and Python tests,
 input options, observations, tolerances, documentation and device obligations.
 Run the pair against the installed runtime to capture the output, metadata and
@@ -204,6 +229,18 @@ device on each available backend. The full Python parity gate also runs it.
 ```sh
 . scripts/dev-env.sh
 python scripts/pytorch_behavior.py --run --output target/pytorch-behavior.json
+```
+
+To rerun only the cases affected by a change, repeat `--case` with exact
+identifiers. The selected cases still run on every available device.
+Use `--require-device cpu`, `--require-device mps` or `--require-device cuda`
+to fail if the required device is unavailable or has no applicable case.
+For additional training checks use [backend qualification](backend-parity.md#require-a-device).
+
+```sh
+python scripts/pytorch_behavior.py --run \
+  --case normal.broadcast-scores.backward --case normal.rejects-zero-scale \
+  --output target/normal-observations.json
 ```
 
 Review new observations before referencing them in the matrix. The offline

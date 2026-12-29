@@ -66,7 +66,7 @@ impl ScheduleState {
 
 macro_rules! accessors {
     () => {
-        /// Returns the number of completed calls to `step`.
+        /// Returns the current whole epoch, initially zero.
         pub const fn epoch(&self) -> u64 {
             self.state.epoch
         }
@@ -76,6 +76,11 @@ macro_rules! accessors {
         }
     };
 }
+
+mod curves;
+mod cyclic;
+pub use curves::{ConstantLr, CosineAnnealingWarmRestarts, LinearLr, PolynomialLr};
+pub use cyclic::CyclicLr;
 
 /// Multiplies every learning rate by `gamma` after each `step_size` epochs.
 ///

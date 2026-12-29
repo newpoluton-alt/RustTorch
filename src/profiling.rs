@@ -317,3 +317,8 @@ fn invalid(reason: &str) -> RustTorchError {
         reason: reason.into(),
     }
 }
+
+#[cfg(feature = "native-runtime")]
+mod operators;
+#[cfg(feature = "native-runtime")]
+pub use operators::{OperatorEvent, OperatorTrace, profile_operators};

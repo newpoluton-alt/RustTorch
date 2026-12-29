@@ -38,7 +38,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! rusttorch = { version = "0.5", features = ["vision", "audio", "text", "columnar"] }
+//! rusttorch = { version = "0.6", features = ["vision", "audio", "text", "columnar"] }
 //! ```
 //!
 //! `vision` loads images and typed annotations; `audio` turns waveforms into
@@ -150,7 +150,7 @@
 //! requests return an error if unavailable. Create or move inputs onto
 //! [`nn::Sequential::device`] before passing them to the model.
 //!
-//! RustTorch 0.5 uses **LibTorch 2.13.0**. Keep this version when exporting
+//! RustTorch 0.6 uses **LibTorch 2.13.0**. Keep this version when exporting
 //! PT2 models. The [2.14 evaluation](https://github.com/newpoluton-alt/RustTorch/blob/main/docs/pytorch-2.14-migration.md)
 //! found an incompatible PT2 export and a pending Rust binding release. See the
 //! [installation guide](https://github.com/newpoluton-alt/RustTorch#installation)
@@ -167,6 +167,8 @@
 
 #![deny(missing_docs)]
 
+#[cfg(feature = "native-runtime")]
+pub mod accelerator;
 pub mod amp;
 pub mod autograd;
 pub mod checkpoint;
@@ -178,7 +180,14 @@ pub mod distributions;
 pub mod error;
 pub mod graph;
 pub mod interop;
+pub mod layouts;
+pub mod lazy;
+#[cfg(feature = "native-runtime")]
+mod native;
+#[cfg(feature = "native-runtime")]
+pub use native::callbacks::UnaryOperator;
 pub mod nn;
+pub mod ops;
 pub mod optim;
 pub mod profiling;
 pub mod reproducibility;

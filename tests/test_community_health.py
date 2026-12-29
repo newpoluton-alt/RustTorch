@@ -861,10 +861,10 @@ class CommunityHealthTests(unittest.TestCase):
         self.assertRegex(quality, r"(?m)^    runs-on: ubuntu-24\.04$")
         for command in (
             'python3 scripts/build-ffmpeg.py --prefix "$RUNNER_TEMP/rusttorch-ffmpeg"',
-            "cargo clippy --workspace --all-targets --locked --features rusttorch/full -- -D warnings",
+            "cargo clippy --workspace --all-targets --locked --features rusttorch/full,rusttorch/native-runtime -- -D warnings",
             "cargo test --workspace --all-targets --locked --features rusttorch/full",
             "cargo test --workspace --doc --locked --features rusttorch/full",
-            "--features doc-only,full",
+            "--features doc-only,full,native-runtime",
         ):
             self.assertIn(command, quality)
         self.assertIn('DOCS_RS: "1"', quality)
@@ -872,7 +872,8 @@ class CommunityHealthTests(unittest.TestCase):
         platform = text.split("  loader-platform:\n", 1)[1].split("\n  loader-stress:", 1)[0]
         self.assertIn("--features rusttorch/vision,rusttorch/audio,rusttorch/text,rusttorch/columnar", platform)
         metadata = tomllib.loads(self.read("Cargo.toml"))["package"]["metadata"]["docs"]["rs"]
-        self.assertEqual(metadata["features"], ["doc-only", "full"])
+        self.assertEqual(metadata["features"], ["doc-only", "full", "native-runtime"])
+        self.assertIn("--features native-runtime --test native_training --test transforms -- --include-ignored", platform)
 
     def test_required_ci_result_handles_pr_only_skips_explicitly(self) -> None:
         text = self.read(".github/workflows/ci.yml")

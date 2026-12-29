@@ -5,6 +5,14 @@ use tch::{Kind, Tensor, nn::Init};
 use super::{LayerNorm, LayerNormConfig, Linear, LinearConfig, Module, ParameterPath, functional};
 use crate::{Result, RustTorchError, device::ensure_device, no_grad};
 
+mod cell;
+mod packed;
+pub use cell::{GruCell, LstmCell, RnnCell, RnnCellConfig};
+pub use packed::{
+    PackedSequence, PaddingSide, invert_permutation, pack_padded_sequence, pack_sequence,
+    pad_packed_sequence, pad_sequence, unpack_sequence, unpad_sequence,
+};
+
 fn invalid(field: &'static str, reason: &str) -> RustTorchError {
     RustTorchError::InvalidConfiguration {
         field,
@@ -55,7 +63,7 @@ pub enum RnnActivation {
 ///
 /// Defaults are one layer, sequence-first input, biased parameters, no dropout,
 /// one direction, and no LSTM projection. Hidden states always put layers first.
-/// Packed sequences and recurrent cells are separate, currently unsupported APIs.
+/// For single observations use [`RnnCellConfig`]. Use [`pack_padded_sequence`] for variable lengths.
 ///
 /// ```
 /// use rusttorch::{Device, Kind, Tensor, nn::{RnnConfig, VarStore}};
@@ -510,8 +518,9 @@ pub struct AttentionMask<'a> {
     pub causal: bool,
 }
 
-/// Configure learned multihead attention over equal-width query, key, and value
-/// vectors. Defaults: sequence-first input, bias enabled, and zero dropout.
+/// Configure learned multihead attention with sequence-first input, bias
+/// enabled, zero dropout and equal feature widths by default. Use [`Self::kdim`]
+/// and [`Self::vdim`] when source features have different widths.
 ///
 /// ```
 /// use rusttorch::{Device, Kind, Tensor, nn::{VarStore, MultiheadAttentionConfig, AttentionMask}};
@@ -527,6 +536,8 @@ pub struct AttentionMask<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct MultiheadAttentionConfig {
     embed_dim: i64,
+    kdim: i64,
+    vdim: i64,
     num_heads: i64,
     dropout: f64,
     bias: bool,
@@ -538,11 +549,39 @@ impl MultiheadAttentionConfig {
     pub const fn new(embed_dim: i64, num_heads: i64) -> Self {
         Self {
             embed_dim,
+            kdim: embed_dim,
+            vdim: embed_dim,
             num_heads,
             dropout: 0.,
             bias: true,
             batch_first: false,
         }
+    }
+    /// Set the positive key feature width. Only the query width must divide
+    /// evenly across heads. See [`Self::vdim`] for a cross-attention example.
+    #[must_use]
+    pub const fn kdim(mut self, width: i64) -> Self {
+        self.kdim = width;
+        self
+    }
+    /// Set the positive value feature width, which defaults to the query width.
+    ///
+    /// ```
+    /// use rusttorch::{Device, Kind, Tensor, nn::{MultiheadAttentionConfig, VarStore}};
+    /// let store = VarStore::new(Device::Cpu);
+    /// let attention = MultiheadAttentionConfig::new(8, 2).kdim(3).vdim(5).build(&store.root())?;
+    /// let query = Tensor::zeros([2, 8], (Kind::Float, Device::Cpu));
+    /// let keys = Tensor::zeros([7, 3], (Kind::Float, Device::Cpu));
+    /// let values = Tensor::ones([7, 5], (Kind::Float, Device::Cpu));
+    /// let (features, maps) = attention.forward_t(&query, &keys, &values, Default::default(), false)?;
+    /// assert_eq!(features.size(), [2, 8]);
+    /// assert_eq!(maps.size(), [2, 7]);
+    /// # Ok::<(), rusttorch::RustTorchError>(())
+    /// ```
+    #[must_use]
+    pub const fn vdim(mut self, width: i64) -> Self {
+        self.vdim = width;
+        self
     }
     /// Sets dropout on attention weights during training. See the type example.
     #[must_use]
@@ -571,20 +610,40 @@ impl MultiheadAttentionConfig {
                 "positive embed_dim must be divisible by positive num_heads",
             ));
         }
-        product(
-            "attention weights",
-            product("embed_dim", self.embed_dim, 3)?,
-            self.embed_dim,
-        )?;
+        if self.kdim <= 0 || self.vdim <= 0 {
+            return Err(invalid(
+                "attention dimensions",
+                "key and value widths must be positive",
+            ));
+        }
+        let packed = product("embed_dim", self.embed_dim, 3)?;
+        for width in [packed, self.kdim, self.vdim] {
+            let count = product("attention weights", width, self.embed_dim)?;
+            product(
+                "attention weight bytes",
+                count,
+                path.kind().elt_size_in_bytes() as i64,
+            )?;
+        }
         Ok(())
     }
-    /// Registers `in_proj_weight`, optional `in_proj_bias`, and `out_proj`
-    /// parameters. See the type example for causal token attention.
+    /// Equal widths retain `in_proj_weight`. Unequal widths register `q_proj_weight`,
+    /// `k_proj_weight` and `v_proj_weight`. Both use optional `in_proj_bias`
+    /// and an `out_proj` layer. See [`Self::vdim`] for an example.
     pub fn build(self, path: &ParameterPath<'_>) -> Result<MultiheadAttention> {
         self.validate(path)?;
-        let bound = (6. / (4. * self.embed_dim as f64)).sqrt();
-        let mut in_proj_weight =
-            path.f_zeros("in_proj_weight", &[3 * self.embed_dim, self.embed_dim])?;
+        // PyTorch v2.13.0 (cf30153), torch/nn/modules/activation.py,
+        // MultiheadAttention: build out_proj before sampling the Xavier matrices.
+        let width = self.embed_dim;
+        let in_proj_weight = if self.kdim == width && self.vdim == width {
+            ProjectionWeights::Packed(path.f_zeros("in_proj_weight", &[3 * width, width])?)
+        } else {
+            ProjectionWeights::Separate([
+                path.f_zeros("q_proj_weight", &[width, width])?,
+                path.f_zeros("k_proj_weight", &[width, self.kdim])?,
+                path.f_zeros("v_proj_weight", &[width, self.vdim])?,
+            ])
+        };
         let in_proj_bias = self
             .bias
             .then(|| path.f_zeros("in_proj_bias", &[3 * self.embed_dim]))
@@ -592,7 +651,7 @@ impl MultiheadAttentionConfig {
         let out_proj = LinearConfig::new(self.embed_dim, self.embed_dim)
             .bias(self.bias)
             .build(&(path / "out_proj"))?;
-        let _ = no_grad(|| in_proj_weight.f_uniform_(-bound, bound))?;
+        xavier_matrices(&in_proj_weight.parameters())?;
         if let Some(bias) = out_proj.bias() {
             let _ = no_grad(|| bias.shallow_clone().f_zero_())?;
         }
@@ -605,15 +664,30 @@ impl MultiheadAttentionConfig {
     }
 }
 
+#[derive(Debug)]
+enum ProjectionWeights {
+    Packed(Tensor),
+    Separate([Tensor; 3]),
+}
+
+impl ProjectionWeights {
+    fn parameters(&self) -> Vec<&Tensor> {
+        match self {
+            Self::Packed(weight) => vec![weight],
+            Self::Separate(weights) => weights.iter().collect(),
+        }
+    }
+}
+
 /// Trainable self or cross attention. See [`MultiheadAttentionConfig`].
 ///
-/// Equal query/key/value feature widths are supported. Separate `kdim`/`vdim`,
-/// appended bias/zero tokens, nested tensors, and cached keys are not exposed.
-/// [`Module`] execution performs unmasked self attention and defaults to evaluation.
+/// [`Module`] performs unmasked self attention with equal widths. For unequal
+/// widths, pass all three inputs to [`Self::forward_t`] or its variants.
+/// Appended bias/zero tokens, nested tensors, and cached keys are not exposed.
 #[derive(Debug)]
 pub struct MultiheadAttention {
     config: MultiheadAttentionConfig,
-    in_proj_weight: Tensor,
+    in_proj_weight: ProjectionWeights,
     in_proj_bias: Option<Tensor>,
     out_proj: Linear,
 }
@@ -674,25 +748,27 @@ impl MultiheadAttention {
         training: bool,
         need_weights: bool,
     ) -> Result<(Tensor, Option<Tensor>)> {
-        for (input, name) in [
-            (query, "attention query"),
-            (key, "attention key"),
-            (value, "attention value"),
+        for (input, name, width) in [
+            (query, "attention query", self.config.embed_dim),
+            (key, "attention key", self.config.kdim),
+            (value, "attention value", self.config.vdim),
         ] {
-            same_tensor(input, &self.in_proj_weight, name)?;
-            if !(2..=3).contains(&input.size().len())
-                || input.size().last() != Some(&self.config.embed_dim)
-            {
+            same_tensor(input, self.out_proj.weight(), name)?;
+            if !(2..=3).contains(&input.size().len()) || input.size().last() != Some(&width) {
                 return Err(invalid(
                     name,
-                    "expected rank-two or rank-three input ending in embed_dim",
+                    "expected rank-two or rank-three input ending in its configured feature width",
                 ));
             }
         }
-        if query.size().len() != key.size().len() || key.size() != value.size() {
+        let rank = query.dim();
+        if rank != key.dim()
+            || rank != value.dim()
+            || key.size()[..rank - 1] != value.size()[..rank - 1]
+        {
             return Err(invalid(
                 "attention inputs",
-                "query, key and value must have equal rank; key and value shapes must match",
+                "query, key and value must have equal rank and matching key/value source axes",
             ));
         }
         let unbatched = query.size().len() == 2;
@@ -719,12 +795,16 @@ impl MultiheadAttention {
         }
         let heads = self.config.num_heads;
         let head_width = width / heads;
-        let project = |x: &Tensor, index: i64, time: i64| -> Result<Tensor> {
-            let weight = self.in_proj_weight.f_narrow(0, index * width, width)?;
+        let project = |x: &Tensor, index: usize, time: i64| -> Result<Tensor> {
+            let offset = index as i64 * width;
+            let weight = match &self.in_proj_weight {
+                ProjectionWeights::Packed(weight) => weight.f_narrow(0, offset, width)?,
+                ProjectionWeights::Separate(weights) => weights[index].shallow_clone(),
+            };
             let bias = self
                 .in_proj_bias
                 .as_ref()
-                .map(|b| b.f_narrow(0, index * width, width))
+                .map(|b| b.f_narrow(0, offset, width))
                 .transpose()?;
             Ok(functional::linear_backend(x, &weight, bias.as_ref())?
                 .f_reshape([batch, time, heads, head_width])?
@@ -829,7 +909,7 @@ impl MultiheadAttention {
         })
     }
     fn parameters(&self) -> Vec<&Tensor> {
-        let mut parameters = vec![&self.in_proj_weight];
+        let mut parameters = self.in_proj_weight.parameters();
         parameters.extend(self.in_proj_bias.iter());
         parameters.push(self.out_proj.weight());
         parameters.extend(self.out_proj.bias());

@@ -21,6 +21,20 @@ const SCHEMA: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) enum Algorithm {
+    RAdam {
+        beta1: f64,
+        beta2: f64,
+        eps: f64,
+        decoupled: bool,
+        maximize: bool,
+    },
+    Rprop {
+        decrease: f64,
+        increase: f64,
+        min: f64,
+        max: f64,
+        maximize: bool,
+    },
     Adam {
         beta1: f64,
         beta2: f64,
@@ -56,15 +70,42 @@ pub(super) enum Algorithm {
 }
 
 impl Algorithm {
+    fn validate_decay(&self, value: f64) -> Result<()> {
+        validate_non_negative("weight_decay", value)?;
+        if matches!(self, Self::Rprop { .. }) && value != 0. {
+            return Err(invalid("Rprop does not support weight decay"));
+        }
+        Ok(())
+    }
     fn validate(&self) -> Result<()> {
         match *self {
             Self::Adam {
+                beta1, beta2, eps, ..
+            }
+            | Self::RAdam {
                 beta1, beta2, eps, ..
             }
             | Self::Adamax { beta1, beta2, eps } => {
                 validate_beta("beta1", beta1)?;
                 validate_beta("beta2", beta2)?;
                 validate_non_negative("eps", eps)
+            }
+            Self::Rprop {
+                decrease,
+                increase,
+                min,
+                max,
+                ..
+            } => {
+                if !(decrease > 0. && decrease < 1. && increase.is_finite() && increase > 1.) {
+                    return Err(invalid(
+                        "Rprop requires finite factors 0 < decrease < 1 < increase",
+                    ));
+                }
+                if !(min >= 0. && min <= max && max.is_finite()) {
+                    return Err(invalid("Rprop requires finite step bounds 0 <= min <= max"));
+                }
+                Ok(())
             }
             Self::Sgd {
                 momentum,
@@ -111,7 +152,8 @@ impl Algorithm {
     fn slots(&self) -> &'static [&'static str] {
         match self {
             Self::Adam { amsgrad: true, .. } => &["exp_avg", "exp_avg_sq", "max_exp_avg_sq"],
-            Self::Adam { .. } => &["exp_avg", "exp_avg_sq"],
+            Self::Adam { .. } | Self::RAdam { .. } => &["exp_avg", "exp_avg_sq"],
+            Self::Rprop { .. } => &["prev", "step_size"],
             Self::Sgd { momentum, .. } if *momentum != 0. => &["momentum_buffer"],
             Self::Sgd { .. } => &[],
             Self::RmsProp {
@@ -188,6 +230,103 @@ pub struct OptimizerState {
     completed_steps: u64,
     groups: Vec<ParameterGroup>,
     parameters: BTreeMap<String, ParameterState>,
+}
+
+// Archive v2 keeps only the optimizer-specific scalars in JSON. Parameter
+// shapes and dtypes come from the model, and the algorithm and step determine
+// the exact set of required moments. Keep standalone OptimizerState unchanged.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointOptimizer {
+    algorithm: Algorithm,
+    default_learning_rate: f64,
+    default_weight_decay: f64,
+    completed_steps: u64,
+    groups: Vec<ParameterGroup>,
+    steps: Vec<(String, u64)>,
+}
+
+impl OptimizerState {
+    pub(crate) fn from_checkpoint(
+        metadata: CheckpointOptimizer,
+        weights: &BTreeMap<String, Tensor>,
+        moments: &safetensors::SafeTensors<'_>,
+    ) -> Result<Self> {
+        metadata.algorithm.validate()?;
+        if metadata.steps.len() > weights.len() || metadata.completed_steps == u64::MAX {
+            return Err(invalid("invalid checkpoint optimizer counts"));
+        }
+        let mut steps = BTreeMap::new();
+        for (name, step) in metadata.steps {
+            if step > metadata.completed_steps || steps.insert(name, step).is_some() {
+                return Err(invalid("invalid or duplicate checkpoint parameter step"));
+            }
+        }
+        let mut parameters = BTreeMap::new();
+        let mut moment_count = 0;
+        for group in &metadata.groups {
+            for name in &group.parameters {
+                let step = steps
+                    .remove(name)
+                    .ok_or_else(|| invalid("missing step or duplicate optimizer parameter"))?;
+                let weight = weights
+                    .get(name)
+                    .ok_or_else(|| invalid("optimizer parameter missing from model"))?;
+                let shape = weight.size();
+                let dtype = Dtype::from_kind(weight.kind())?;
+                let mut slots = BTreeMap::new();
+                if step != 0 {
+                    for &slot in metadata.algorithm.slots() {
+                        let view = moments
+                            .tensor(&format!("{slot}/{name}"))
+                            .map_err(|_| invalid("missing checkpoint optimizer moment"))?;
+                        if Kind::try_from(view.dtype())? != weight.kind()
+                            || !view
+                                .shape()
+                                .iter()
+                                .copied()
+                                .eq(shape.iter().map(|&d| d as usize))
+                        {
+                            return Err(invalid(
+                                "moment shape or dtype differs from its parameter",
+                            ));
+                        }
+                        slots.insert(
+                            slot.to_owned(),
+                            TensorState {
+                                shape: shape.clone(),
+                                dtype,
+                                bytes: view.data().to_vec(),
+                            },
+                        );
+                        moment_count += 1;
+                    }
+                }
+                parameters.insert(
+                    name.clone(),
+                    ParameterState {
+                        shape,
+                        dtype,
+                        group: group.id,
+                        step,
+                        slots,
+                    },
+                );
+            }
+        }
+        if !steps.is_empty() || moment_count != moments.len() {
+            return Err(invalid("unexpected checkpoint step or optimizer moment"));
+        }
+        Ok(Self {
+            schema_version: SCHEMA,
+            algorithm: metadata.algorithm,
+            default_learning_rate: metadata.default_learning_rate,
+            default_weight_decay: metadata.default_weight_decay,
+            completed_steps: metadata.completed_steps,
+            groups: metadata.groups,
+            parameters,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -327,7 +466,7 @@ impl Optimizer {
     pub(super) fn new(store: &VarStore, algorithm: Algorithm, lr: f64, wd: f64) -> Result<Self> {
         algorithm.validate()?;
         validate_non_negative("learning_rate", lr)?;
-        validate_non_negative("weight_decay", wd)?;
+        algorithm.validate_decay(wd)?;
         let mut optimizer = Self {
             variables: store.variables_.clone(),
             parameters: BTreeMap::new(),
@@ -493,6 +632,32 @@ impl Optimizer {
         self.groups.values().cloned().collect()
     }
 
+    pub(super) fn sgd_momentum(&self) -> Result<f64> {
+        let Algorithm::Sgd { momentum, .. } = self.algorithm else {
+            return Err(invalid("cyclic momentum requires SGD"));
+        };
+        if momentum == 0. && self.parameters.values().any(|p| p.step != 0) {
+            return Err(invalid(
+                "cannot start momentum after SGD updates without momentum buffers",
+            ));
+        }
+        Ok(momentum)
+    }
+
+    pub(super) fn apply_sgd_cycle(&mut self, rates: &[(usize, f64)], value: f64) -> Result<()> {
+        self.sgd_momentum()?;
+        if !(value > 0. && value.is_finite()) {
+            return Err(invalid("cyclic momentum must be finite and positive"));
+        }
+        self.apply_group_rates(rates)?;
+        // All fallible validation precedes the first mutation. A positive
+        // momentum retains the same slot layout for every subsequent step.
+        if let Algorithm::Sgd { momentum, .. } = &mut self.algorithm {
+            *momentum = value;
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_group_rates(&mut self, rates: &[(usize, f64)]) -> Result<()> {
         self.sync_parameters()?;
         if rates.len() != self.groups.len()
@@ -546,7 +711,7 @@ impl Optimizer {
 
     /// Sets one registered group's weight decay; zero excludes it from regularization.
     pub fn set_group_weight_decay(&mut self, id: usize, value: f64) -> Result<()> {
-        validate_non_negative("weight_decay", value)?;
+        self.algorithm.validate_decay(value)?;
         self.sync_parameters()?;
         self.groups
             .get_mut(&id)
@@ -693,6 +858,35 @@ impl Optimizer {
         Ok(gradients)
     }
 
+    // Use shallow handles so the archive writer can apply its size limits
+    // before copying any slot data to CPU. Slot names are fixed by Algorithm
+    // and contain no '/', so parameter names need no escaping.
+    pub(crate) fn checkpoint_parts(
+        &mut self,
+    ) -> Result<(CheckpointOptimizer, BTreeMap<String, Tensor>)> {
+        self.sync_parameters()?;
+        let mut steps = Vec::with_capacity(self.parameters.len());
+        let mut moments = BTreeMap::new();
+        for (name, parameter) in &self.parameters {
+            validate_slots(parameter)?;
+            steps.push((name.clone(), parameter.step));
+            for (slot, tensor) in &parameter.slots {
+                moments.insert(format!("{slot}/{name}"), tensor.shallow_clone());
+            }
+        }
+        Ok((
+            CheckpointOptimizer {
+                algorithm: self.algorithm.clone(),
+                default_learning_rate: self.default_learning_rate,
+                default_weight_decay: self.default_weight_decay,
+                completed_steps: self.completed_steps,
+                groups: self.parameter_groups(),
+                steps,
+            },
+            moments,
+        ))
+    }
+
     /// Captures exact named moments and validated configuration, without model weights.
     ///
     /// Save weights and this serde state at the same completed training step.
@@ -752,14 +946,14 @@ impl Optimizer {
         }
         state.algorithm.validate()?;
         validate_non_negative("learning_rate", state.default_learning_rate)?;
-        validate_non_negative("weight_decay", state.default_weight_decay)?;
+        state.algorithm.validate_decay(state.default_weight_decay)?;
         if state.completed_steps == u64::MAX {
             return Err(invalid("optimizer step counter cannot advance"));
         }
         let mut groups = BTreeMap::new();
         for group in &state.groups {
             validate_non_negative("learning_rate", group.learning_rate)?;
-            validate_non_negative("weight_decay", group.weight_decay)?;
+            state.algorithm.validate_decay(group.weight_decay)?;
             let current = self
                 .groups
                 .get(&group.id)
@@ -914,16 +1108,25 @@ fn update(
     step: u64,
 ) -> Result<(Tensor, BTreeMap<String, Tensor>)> {
     // Recurrences follow PyTorch v2.13.0 (cf30153), torch/optim/{adam,
-    // adamw,sgd,rmsprop,adagrad,adadelta,adamax}.py. Operations are expressed
+    // adamw,sgd,rmsprop,adagrad,adadelta,adamax,radam,rprop}.py. Operations are expressed
     // independently using fallible tch tensors; see THIRD_PARTY_NOTICES.md.
     let mut value = p.tensor.shallow_clone();
     let mut slots = BTreeMap::new();
     let lr = group.learning_rate;
     let decay = group.weight_decay;
+    if matches!(
+        algorithm,
+        Algorithm::RAdam { maximize: true, .. } | Algorithm::Rprop { maximize: true, .. }
+    ) {
+        gradient = gradient.f_neg()?;
+    }
     if decay != 0. {
         if matches!(
             algorithm,
             Algorithm::Adam {
+                decoupled: true,
+                ..
+            } | Algorithm::RAdam {
                 decoupled: true,
                 ..
             }
@@ -934,6 +1137,53 @@ fn update(
         }
     }
     let direction = match *algorithm {
+        Algorithm::Rprop {
+            decrease,
+            increase,
+            min,
+            max,
+            ..
+        } => {
+            let product = gradient.f_mul(&initial(p, "prev", 0.)?)?;
+            let changed = product.f_lt(0.)?;
+            let factor = product
+                .f_ones_like()?
+                .f_masked_fill(&changed, decrease)?
+                .f_masked_fill(&product.f_gt(0.)?, increase)?;
+            let size = initial(p, "step_size", lr)?
+                .f_mul(&factor)?
+                .f_clamp(min, max)?;
+            let previous = gradient.f_masked_fill(&changed, 0.)?;
+            // The group learning rate initializes the slot only on the first update.
+            value = value.f_sub(&previous.f_sign()?.f_mul(&size)?)?;
+            slots.insert("prev".into(), previous);
+            slots.insert("step_size".into(), size);
+            return Ok((value, slots));
+        }
+        Algorithm::RAdam {
+            beta1, beta2, eps, ..
+        } => {
+            let m = initial(p, "exp_avg", 0.)?.f_lerp(&gradient, 1. - beta1)?;
+            let v = initial(p, "exp_avg_sq", 0.)?
+                .f_mul_scalar(beta2)?
+                .f_add(&gradient.f_square()?.f_mul_scalar(1. - beta2)?)?;
+            let t = step as f64;
+            let beta_t = beta2.powf(t);
+            let rho_inf = 2. / (1. - beta2) - 1.;
+            let rho = rho_inf - 2. * t * beta_t / (1. - beta_t);
+            let mut direction = m.f_div_scalar(1. - beta1.powf(t))?;
+            if rho > 5. {
+                let factor = ((rho - 4.) * (rho - 2.) * rho_inf
+                    / ((rho_inf - 4.) * (rho_inf - 2.) * rho))
+                    .sqrt();
+                direction = direction
+                    .f_mul_scalar(factor * (1. - beta_t).sqrt())?
+                    .f_div(&v.f_sqrt()?.f_add_scalar(eps)?)?;
+            }
+            slots.insert("exp_avg".into(), m);
+            slots.insert("exp_avg_sq".into(), v);
+            direction
+        }
         Algorithm::Sgd {
             momentum,
             dampening,
@@ -1083,12 +1333,12 @@ impl OptimizerState {
         }
         self.algorithm.validate()?;
         validate_non_negative("learning_rate", self.default_learning_rate)?;
-        validate_non_negative("weight_decay", self.default_weight_decay)?;
+        self.algorithm.validate_decay(self.default_weight_decay)?;
         let mut names = BTreeSet::new();
         let mut ids = BTreeSet::new();
         for group in &self.groups {
             validate_non_negative("learning_rate", group.learning_rate)?;
-            validate_non_negative("weight_decay", group.weight_decay)?;
+            self.algorithm.validate_decay(group.weight_decay)?;
             if !ids.insert(group.id) || group.parameters.windows(2).any(|pair| pair[0] >= pair[1]) {
                 return Err(invalid(
                     "duplicate optimizer group or unordered parameter names",

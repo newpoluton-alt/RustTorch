@@ -2,9 +2,9 @@
 //!
 //! Use [`grad`] for a scalar objective, [`vjp`] for sensitivities to a weighted
 //! output, [`jvp`] for a directional derivative, and [`jacobian`] or [`hessian`]
-//! when you need every derivative entry. These APIs use safe native reverse-mode
-//! differentiation. JVP uses reverse-over-reverse; it is not a native forward-AD
-//! context. Inputs are dense real floating-point tensors.
+//! when you need every derivative entry. The default JVP uses two reverse
+//! passes. The optional `native-runtime` feature adds `forward_jvp` and
+//! `forward_jvp_many` using native forward AD. Inputs are dense real tensors.
 //!
 //! ```
 //! use rusttorch::{Tensor, Kind, autograd::{grad, GradOptions}};
@@ -17,6 +17,17 @@
 //! ```
 
 use crate::{Kind, Result, RustTorchError, Tensor};
+
+#[cfg(feature = "native-runtime")]
+pub use crate::native::callbacks::{GradientHook, custom_backward, register_hook};
+mod checkpoint;
+pub use checkpoint::{ActivationCheckpoint, activation_checkpoint};
+mod transforms;
+pub use transforms::{grad_allow_unused, hessian_many, hvp, jacobian_many, vhp};
+#[cfg(feature = "native-runtime")]
+mod batching;
+#[cfg(feature = "native-runtime")]
+pub use batching::vmap;
 
 /// Controls graph lifetime for [`grad`] and [`vjp`].
 ///
@@ -44,6 +55,15 @@ pub struct GradOptions {
 /// materialize their mathematically zero entries. This does not populate or
 /// clear input `.grad()` buffers. See the module example for a scalar objective.
 pub fn grad(loss: &Tensor, inputs: &[&Tensor], options: GradOptions) -> Result<Vec<Tensor>> {
+    grad_allow_unused(loss, inputs, options)?
+        .into_iter()
+        .map(|gradient| {
+            gradient.ok_or_else(|| invalid("inputs", "an input does not participate in the loss"))
+        })
+        .collect()
+}
+
+fn reverse(loss: &Tensor, inputs: &[&Tensor], options: GradOptions) -> Result<Vec<Tensor>> {
     scalar(loss)?;
     if inputs.is_empty() {
         return Err(invalid("inputs", "at least one input is required"));
@@ -60,12 +80,6 @@ pub fn grad(loss: &Tensor, inputs: &[&Tensor], options: GradOptions) -> Result<V
         options.retain_graph || options.create_graph,
         options.create_graph,
     )?;
-    if values.iter().any(|value| !value.defined()) {
-        return Err(invalid(
-            "inputs",
-            "an input does not participate in the loss",
-        ));
-    }
     Ok(values)
 }
 
@@ -89,11 +103,52 @@ pub fn vjp(
     cotangent: &Tensor,
     options: GradOptions,
 ) -> Result<Tensor> {
-    real(output)?;
-    same(output, cotangent, "cotangent")?;
-    tracked(input)?;
-    let weighted = output.f_mul(&cotangent.f_detach()?)?.f_sum(output.kind())?;
-    Ok(grad(&weighted, &[input], options)?.remove(0))
+    Ok(vjp_many(&[output], &[input], &[cotangent], options)?.remove(0))
+}
+
+/// Compute the vector-Jacobian product of several outputs in one backward pass.
+///
+/// Each output has its own fixed cotangent of the same shape, kind and device.
+/// Outputs must share a device. Contributions from shared subgraphs add up.
+/// Results follow input order. As with [`grad`], each input must be tracked and
+/// participate in at least one of the outputs.
+///
+/// ```
+/// use rusttorch::{Tensor, autograd::vjp_many};
+/// let x = Tensor::from(2_f64).set_requires_grad(true);
+/// let y = Tensor::from(3_f64).set_requires_grad(true);
+/// let gradients = vjp_many(&[&x.f_mul(&y)?, &x.f_square()?], &[&x, &y],
+///     &[&Tensor::from(1_f64), &Tensor::from(2_f64)], Default::default())?;
+/// assert_eq!(gradients[0].double_value(&[]), 11.);
+/// assert_eq!(gradients[1].double_value(&[]), 2.);
+/// # Ok::<(), rusttorch::RustTorchError>(())
+/// ```
+pub fn vjp_many(
+    outputs: &[&Tensor],
+    inputs: &[&Tensor],
+    cotangents: &[&Tensor],
+    options: GradOptions,
+) -> Result<Vec<Tensor>> {
+    if outputs.len() != cotangents.len() {
+        return Err(invalid(
+            "outputs",
+            "provide at least one output and one cotangent per output",
+        ));
+    }
+    let mut total: Option<Tensor> = None;
+    for (&output, &seed) in outputs.iter().zip(cotangents) {
+        same(output, seed, "cotangent")?;
+        if output.device() != outputs[0].device() {
+            return Err(invalid("outputs", "all outputs must share a device"));
+        }
+        let contribution = output.f_mul(&seed.f_detach()?)?.f_sum(output.kind())?;
+        total = Some(match total {
+            Some(previous) => previous.f_add(&contribution)?,
+            None => contribution,
+        });
+    }
+    let loss = total.ok_or_else(|| invalid("outputs", "at least one output is required"))?;
+    grad(&loss, inputs, options)
 }
 
 /// Returns a function value and its directional derivative along `tangent`.
@@ -134,6 +189,98 @@ pub fn jvp(
     } else {
         Ok((output.f_detach()?, result.f_detach()?))
     }
+}
+
+/// Evaluate a function once with native forward-mode automatic differentiation.
+///
+/// Enable the `native-runtime` feature. The dense real primal and tangent must
+/// match in shape, dtype and device. An independent result has zero tangent.
+/// Unpacking keeps reverse-mode history when gradients are enabled. A single
+/// process-wide level is supported. Nested or concurrent calls return errors,
+/// and leaving the closure clears the dual level even during panic unwinding.
+///
+/// ```
+/// use rusttorch::{Tensor, autograd::forward_jvp};
+/// let x = Tensor::from_slice(&[2_f64, 3.]);
+/// let dx = Tensor::from_slice(&[0.5_f64, -1.]);
+/// let (y, dy) = forward_jvp(|t| Ok(t.f_square()?), &x, &dx)?;
+/// assert_eq!(Vec::<f64>::try_from(&dy)?, [2., -6.]);
+/// # Ok::<(), rusttorch::RustTorchError>(())
+/// ```
+#[cfg(feature = "native-runtime")]
+pub fn forward_jvp(
+    function: impl FnOnce(&Tensor) -> Result<Tensor>,
+    input: &Tensor,
+    tangent: &Tensor,
+) -> Result<(Tensor, Tensor)> {
+    same(input, tangent, "tangent")?;
+    crate::native::with_level(|level| {
+        let dual = Tensor::f_internal_make_dual(input, tangent, level)?;
+        unpack(&function(&dual)?, level)
+    })
+}
+
+#[cfg(feature = "native-runtime")]
+fn unpack(output: &Tensor, level: i64) -> Result<(Tensor, Tensor)> {
+    real(output)?;
+    let (value, derivative) = Tensor::f_internal_unpack_dual(output, level)?;
+    let derivative = if derivative.defined() {
+        derivative
+    } else {
+        value.f_zeros_like()?
+    };
+    Ok((value, derivative))
+}
+
+/// Evaluate a function of several tensors with one tangent per input.
+///
+/// Enable `native-runtime`. Inputs may differ in shape. Each tangent must
+/// match its associated input exactly in shape, kind and device. The function
+/// runs once inside one dual level and returns a nonempty list of outputs.
+/// The returned lists give their values and derivatives in the same order.
+///
+/// ```
+/// use rusttorch::{Tensor, autograd::forward_jvp_many};
+/// let (values, derivatives) = forward_jvp_many(
+///     |xs| Ok(vec![xs[0].f_mul(&xs[1])?, xs[0].f_add(&xs[1])?]),
+///     &[&Tensor::from(2_f64), &Tensor::from(3_f64)],
+///     &[&Tensor::from(1_f64), &Tensor::from(2_f64)])?;
+/// assert_eq!(values[0].double_value(&[]), 6.);
+/// assert_eq!(derivatives[0].double_value(&[]), 7.);
+/// assert_eq!(derivatives[1].double_value(&[]), 3.);
+/// # Ok::<(), rusttorch::RustTorchError>(())
+/// ```
+#[cfg(feature = "native-runtime")]
+pub fn forward_jvp_many(
+    function: impl FnOnce(&[Tensor]) -> Result<Vec<Tensor>>,
+    inputs: &[&Tensor],
+    tangents: &[&Tensor],
+) -> Result<(Vec<Tensor>, Vec<Tensor>)> {
+    if inputs.is_empty() || inputs.len() != tangents.len() {
+        return Err(invalid(
+            "inputs",
+            "provide at least one input and one tangent per input",
+        ));
+    }
+    for (input, tangent) in inputs.iter().zip(tangents) {
+        same(input, tangent, "tangent")?;
+    }
+    crate::native::with_level(|level| {
+        let duals = inputs
+            .iter()
+            .zip(tangents)
+            .map(|(input, tangent)| Tensor::f_internal_make_dual(input, tangent, level))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let outputs = function(&duals)?;
+        if outputs.is_empty() {
+            return Err(invalid("outputs", "at least one output is required"));
+        }
+        outputs
+            .iter()
+            .map(|output| unpack(output, level))
+            .collect::<Result<Vec<_>>>()
+            .map(|pairs| pairs.into_iter().unzip())
+    })
 }
 
 /// Materializes the Jacobian with shape `output.shape + input.shape`.

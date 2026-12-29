@@ -5,6 +5,71 @@ or graph-format stability.
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-29
+
+- Infer input width with `lazy::LazyLinear`, cycle SGD learning rates and
+  momentum together and [transfer named Adam or AdamW state](docs/checkpoint-compatibility.md#resume-named-adam-training-across-languages)
+  between Python and Rust.
+- [Partition CPU tensors](docs/distributed-training.md#split-a-tensor-across-one-rank-axis)
+  across one rank axis with explicit replicas, uneven shards and partial sums.
+
+- Construct compressed sparse matrices, strided nested tensors and complex
+  views. Add per-channel quantization, fake quantization and 20 paired layout
+  checks. The [coverage report](docs/api-coverage.md) describes the exact scope.
+- Recompute deterministic activations with an explicit reverse step. Add
+  trainable PReLU, GLU and other [activation layers](docs/training.md).
+- Add checkpointable RAdam and Rprop, scalar constraints and transformations
+  of Normal variables, and analytical KL for three same-family pairs.
+- Load batches from a trusted process with a timeout and a file-backed
+  tensor exchange. Add RGB normalization, quarter turns, vertical flips,
+  audio pre-emphasis and temporal deltas.
+- Trace a pure Rust tensor function with fixed input guards. The optional
+  native runtime also loads trusted single-input CPU AOTInductor packages,
+  exchanges CPU DLPack data and provides c10d file rendezvous.
+- Register a unary operator, define a backward function, install a removable
+  gradient hook and measure native host dispatch times with `native-runtime`.
+  [Accelerator RNG, events, streams and CUDA memory counters](docs/native-runtime-capabilities.md)
+  require physical-device qualification. No new accelerator pass is claimed.
+- **Migration**. Review exhaustive matches on new optimizer and deployment
+  variants. Keep PyTorch 2.13.0 and tch 0.26.0. Read the safety contracts
+  before using native code loading, shared storage or callback APIs.
+
+- Add [113 pointwise functions](docs/tensor-workflows.md#apply-a-pointwise-function).
+  The CPU comparison suite covers their values and metadata plus 79 tensor
+  methods and properties. Of these 192 checks, 175 also compare derivatives.
+- Compute Jacobian and Hessian blocks, Hessian-vector products and gradients
+  for disconnected arguments. The optional native runtime adds scoped `vmap`.
+  [Gradient checks](docs/framework-tools.md#verify-a-custom-loss-or-transform)
+  support multiple inputs, multiple outputs and second derivatives.
+- Train [packed recurrent models](docs/sequence-models.md#run-a-batch-of-unequal-length-sequences)
+  with variable-length sequences, unsorted inputs and explicit padding sides.
+- Schedule group learning rates with `ConstantLr`, `LinearLr`, `PolynomialLr`
+  or `CosineAnnealingWarmRestarts`. Save and restore each schedule with serde.
+- Add Exponential, Uniform, Laplace and Cauchy distributions. Normal now
+  exposes the CDF, inverse CDF, standard deviation and mode.
+
+- Resume CPU dropout and other stochastic operations using the opt-in
+  [native runtime](docs/native-runtime-capabilities.md#use-the-optional-native-runtime).
+  It adds shared CPU RNG snapshots, a private CPU generator and scoped
+  forward-mode differentiation through `forward_jvp` and `forward_jvp_many`.
+  The default build also provides multi-output reverse products with `vjp_many`.
+- Write [version-two training checkpoints](docs/checkpoint-compatibility.md)
+  with binary optimizer tensors. The reader accepts versions one and two.
+  Keep v1 files for older RustTorch readers. The standalone optimizer state
+  format is unchanged.
+- Add [RNN, GRU and LSTM cells](docs/sequence-models.md) with optional
+  initial state, optional biases and batched or unbatched inputs. Cross-attention
+  accepts separate key and value widths through `kdim` and `vdim`.
+- Support per-shard batching and `drop_last` through the stream loader's
+  `worker_local_batches()` option. Global batching remains the default.
+- Add `Conv2d`, `MaxPool2d`, `BatchNorm2dEval`, `GlobalAvgPool2d` and `Softmax`
+  to portable PT2 and ONNX interchange.
+  Update exhaustive matches on `deployment::Operator` for the five new
+  variants. See the [CNN training and export example](examples/cnn.rs).
+- Expand the [paired comparison suite](docs/api-census.md) and add
+  [required-device checks](docs/backend-parity.md#require-a-device) and a
+  [three-way CPU MLP benchmark](docs/framework-tools.md).
+
 ## 0.5.0 - 2026-12-14
 
 - Normalize token features with [`nn::RmsNorm` and `nn::RmsNormConfig`](docs/training.md#normalize-token-embeddings-by-root-mean-square)

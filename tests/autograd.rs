@@ -14,6 +14,44 @@ fn close(t: &Tensor, expected: &[f64]) {
 }
 
 #[test]
+fn multi_output_vjp_accumulates_shared_paths_with_fixed_seeds() -> Result<()> {
+    let x = Tensor::from_slice(&[2_f64, 3.]).set_requires_grad(true);
+    let y = Tensor::from(4_f64).set_requires_grad(true);
+    let product = x.f_mul(&y)?;
+    let loss = product.f_square()?.f_sum(Kind::Double)?;
+    let weight = Tensor::from_slice(&[1_f64, -1.]).set_requires_grad(true);
+    let scale = Tensor::from(0.5_f64);
+    let outputs = [&product, &loss];
+    let inputs = [&x, &y];
+    assert!(autograd::vjp_many(&[], &inputs, &[], GradOptions::default()).is_err());
+    assert!(autograd::vjp_many(&outputs, &inputs, &[&weight], GradOptions::default()).is_err());
+    assert!(
+        autograd::vjp_many(
+            &outputs,
+            &inputs,
+            &[&scale, &weight],
+            GradOptions::default()
+        )
+        .is_err()
+    );
+    let result = autograd::vjp_many(
+        &outputs,
+        &inputs,
+        &[&weight, &scale],
+        GradOptions {
+            create_graph: true,
+            ..Default::default()
+        },
+    )?;
+    close(&result[0], &[36., 44.]);
+    close(&result[1], &[51.]);
+    let second = autograd::grad(&result[1], &[&y], GradOptions::default())?;
+    close(&second[0], &[13.]);
+    assert!(!x.grad().defined() && !y.grad().defined() && !weight.grad().defined());
+    Ok(())
+}
+
+#[test]
 fn gradients_preserve_leaf_buffers_and_support_higher_orders() -> Result<()> {
     let x = Tensor::from_slice(&[2_f64, 3.]).set_requires_grad(true);
     x.square().sum(Kind::Double).backward();
@@ -137,7 +175,7 @@ fn functional_derivatives_match_pinned_python() -> Result<()> {
         let score = rusttorch::with_grad(|| x.f_square()?.f_sum(Kind::Double))?;
         compare(
             "nested_grad",
-            autograd::grad(&score, &[&x], GradOptions::default())?.remove(0),
+            rusttorch::autograd::grad(&score, &[&x], GradOptions::default())?.remove(0),
         );
         assert_eq!(
             Some(x.f_square()?.requires_grad()),
@@ -154,10 +192,13 @@ fn functional_derivatives_match_pinned_python() -> Result<()> {
             0,
         )?)
     };
-    compare("jacobian", autograd::jacobian(function, &x, false)?);
+    compare(
+        "jacobian",
+        rusttorch::autograd::jacobian(function, &x, false)?,
+    );
     compare(
         "jvp",
-        autograd::jvp(
+        rusttorch::autograd::jvp(
             function,
             &x,
             &Tensor::from_slice(&[0.3_f64, 0.4, -0.2]),
@@ -167,7 +208,7 @@ fn functional_derivatives_match_pinned_python() -> Result<()> {
     );
     compare(
         "vjp",
-        autograd::vjp(
+        rusttorch::autograd::vjp(
             &function(&x)?,
             &x,
             &Tensor::from_slice(&[0.5_f64, -0.8]),
@@ -176,7 +217,7 @@ fn functional_derivatives_match_pinned_python() -> Result<()> {
     );
     compare(
         "hessian",
-        autograd::hessian(
+        rusttorch::autograd::hessian(
             |x| {
                 Ok(x.f_sin()?
                     .f_mul(&x.f_roll([1], [0])?)?
@@ -190,16 +231,17 @@ fn functional_derivatives_match_pinned_python() -> Result<()> {
         create_graph: true,
         ..Default::default()
     };
-    let first = autograd::grad(
+    let first = rusttorch::autograd::grad(
         &x.f_pow_tensor_scalar(4)?.f_sum(Kind::Double)?,
         &[&x],
         options,
     )?
     .remove(0);
-    let second = autograd::grad(&first.f_sum(Kind::Double)?, &[&x], options)?.remove(0);
+    let second = rusttorch::autograd::grad(&first.f_sum(Kind::Double)?, &[&x], options)?.remove(0);
     compare(
         "third",
-        autograd::grad(&second.f_sum(Kind::Double)?, &[&x], GradOptions::default())?.remove(0),
+        rusttorch::autograd::grad(&second.f_sum(Kind::Double)?, &[&x], GradOptions::default())?
+            .remove(0),
     );
     Ok(())
 }

@@ -271,7 +271,29 @@ fn worker(group: &mut ProcessGroup, scenario: &str, path: Option<&Path>) -> Resu
     }
 }
 fn collectives(group: &mut ProcessGroup) -> Result<()> {
+    use rusttorch::distributed::{DTensor, Placement};
     let rank = group.rank();
+    let full = Tensor::arange(10, (Kind::Int64, Device::Cpu)).view([2, 5]);
+    let shard = DTensor::from_replicated(&full, Placement::Shard(1), rank, 3)?;
+    assert!(shard.full_tensor(group)?.f_equal(&full)?);
+    let rows = shard.redistribute(group, Placement::Shard(0))?;
+    assert_eq!(rows.to_local()?.size()[0], if rank == 2 { 0 } else { 1 });
+    let replicas = rows.redistribute(group, Placement::Replicate)?;
+    assert!(replicas.to_local()?.f_equal(&full)?);
+    let partial = DTensor::from_local(
+        &Tensor::from(rank as i64),
+        &[],
+        Placement::PartialSum,
+        rank,
+        3,
+    )?;
+    assert_eq!(partial.full_tensor(group)?.int64_value(&[]), 3);
+    let target = if rank == 0 {
+        Placement::Replicate
+    } else {
+        Placement::Shard(1)
+    };
+    assert!(rows.redistribute(group, target).is_err());
     let value = Tensor::from_slice(&[rank as f64 + 1., rank as f64 + 2.]);
     for (op, expected) in [
         (ReduceOp::Sum, [6., 9.]),

@@ -44,12 +44,22 @@ def generate():
     mfcc = dct @ mel.clamp_min(1e-10).log()
     mfcc.sum().backward()
 
+    stereo = x.detach().reshape(2, 8).requires_grad_()
+    filtered = torch.cat([stereo[:, :1], stereo[:, 1:] - 0.97 * stereo[:, :-1]], dim=1)
+    # Independent finite differences with endpoint replication, radius two.
+    frames = torch.arange(filtered.shape[-1])
+    delta = sum(k * (filtered[:, (frames + k).clamp_max(7)]
+                     - filtered[:, (frames - k).clamp_min(0)]) for k in (1, 2)) / 10
+    delta.square().sum().backward()
+
     def values(t):
         return [round(v, 10) for v in t.detach().reshape(-1).tolist()]
     data = {"pytorch_version": reference["pytorch_version"],
             "pytorch_commit": reference["pytorch_commit"], "input": values(x),
             "power": values(power), "mel": values(mel), "mfcc": values(mfcc),
-            "gradient": values(x.grad), "filter": values(filters)}
+            "gradient": values(x.grad), "filter": values(filters),
+            "preemphasis": values(filtered), "deltas": values(delta),
+            "delta_gradient": values(stereo.grad)}
     return json.dumps(data, indent=2, sort_keys=True) + "\n"
 
 

@@ -77,12 +77,13 @@ against that profile before release. User-installed runtimes may enable more
 formats; those configurations have their own dependency/license obligations.
 No FFmpeg or LibTorch binary is included in any RustTorch crate.
 
-The facade's `full` feature activates all five domain packages. Validate both
-native runtime tests and the actual docs.rs configuration:
+The facade's `full` feature activates all five domain packages. Check the
+separate `native-runtime` feature on the pinned runtime and include it when
+building the docs.rs configuration.
 
 ```sh
 DOCS_RS=1 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked \
-  --no-default-features --features rusttorch/doc-only,rusttorch/full
+  --no-default-features --features rusttorch/doc-only,rusttorch/full,rusttorch/native-runtime
 ```
 
 `DOCS_RS=1` selects upstream bundled FFmpeg bindings for documentation only;

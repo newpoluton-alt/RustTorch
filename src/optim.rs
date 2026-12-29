@@ -38,7 +38,8 @@
 //! Assign parameter groups with [`crate::nn::ParameterPath::set_group`], then
 //! use [`Optimizer::set_group_learning_rate`] and [`Optimizer::set_group_weight_decay`]
 //! for feature extractors and heads that need different update settings. Use
-//! [`StepLr`], [`ExponentialLr`], [`MultiStepLr`], [`CosineAnnealingLr`] or
+//! [`StepLr`], [`ExponentialLr`], [`MultiStepLr`], [`ConstantLr`], [`LinearLr`],
+//! [`PolynomialLr`], [`CosineAnnealingLr`], [`CosineAnnealingWarmRestarts`] or
 //! [`ReduceLrOnPlateau`] after optimizer updates to change rates over time.
 //!
 //! Save [`Optimizer::state_dict`] at a completed update boundary together with
@@ -52,11 +53,13 @@ use tch::{Tensor, nn::VarStore};
 
 use crate::{Result, RustTorchError};
 
+mod adaptive;
+pub use adaptive::{RAdam, Rprop};
 mod schedulers;
 mod stateful;
 pub use schedulers::{
-    CosineAnnealingLr, ExponentialLr, MultiStepLr, PlateauMode, ReduceLrOnPlateau, StepLr,
-    ThresholdMode,
+    ConstantLr, CosineAnnealingLr, CosineAnnealingWarmRestarts, CyclicLr, ExponentialLr, LinearLr,
+    MultiStepLr, PlateauMode, PolynomialLr, ReduceLrOnPlateau, StepLr, ThresholdMode,
 };
 use stateful::Algorithm;
 pub use stateful::{Optimizer, OptimizerState, ParameterGroup};

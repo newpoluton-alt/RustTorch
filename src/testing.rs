@@ -13,6 +13,9 @@
 
 use crate::{Device, Kind, Result, RustTorchError, Tensor, autograd};
 
+mod derivatives;
+pub use derivatives::{gradcheck_many, gradgradcheck};
+
 /// Tolerances for [`compare`] and [`assert_close`].
 ///
 /// Floating and complex values satisfy `abs(actual - expected) <= atol +
@@ -190,27 +193,17 @@ pub fn gradcheck<F>(function: F, input: &Tensor, options: GradcheckOptions) -> R
 where
     F: Fn(&Tensor) -> Result<Tensor>,
 {
-    validate_tolerances(options.rtol, options.atol)?;
-    if !(options.epsilon * 2.).is_finite()
-        || options.epsilon <= 0.
-        || options.max_jacobian_elements == 0
-    {
-        return Err(invalid(
-            "gradient-check epsilon and allocation limit must be positive and finite",
-        ));
-    }
-    let validate = |x: &Tensor| -> Result<()> {
-        if !x.defined() || x.kind() != Kind::Double || x.device() != Device::Cpu || x.numel() == 0 {
-            return Err(invalid(
-                "gradient checks require nonempty CPU Float64 tensors",
-            ));
-        }
-        let _ = x.f_as_strided([0], [1], None)?;
-        if x.f_isfinite()?.f_all()?.f_int64_value(&[])? == 0 {
-            return Err(invalid("gradient-check inputs and outputs must be finite"));
-        }
-        Ok(())
-    };
+    // In a surrounding no_grad scope even numerical evaluations may need
+    // the inner gradient graph, as in gradgradcheck.
+    crate::with_grad(|| check_jacobian(function, input, options))
+}
+
+fn check_jacobian(
+    function: impl Fn(&Tensor) -> Result<Tensor>,
+    input: &Tensor,
+    options: GradcheckOptions,
+) -> Result<()> {
+    validate_options(options)?;
     validate(input)?;
     if input.numel() > options.max_jacobian_elements {
         return Err(invalid(
@@ -278,6 +271,32 @@ where
             ..Default::default()
         },
     )
+}
+
+fn validate_options(options: GradcheckOptions) -> Result<()> {
+    validate_tolerances(options.rtol, options.atol)?;
+    if !(options.epsilon * 2.).is_finite()
+        || options.epsilon <= 0.
+        || options.max_jacobian_elements == 0
+    {
+        return Err(invalid(
+            "gradient-check epsilon and allocation limit must be positive and finite",
+        ));
+    }
+    Ok(())
+}
+
+fn validate(x: &Tensor) -> Result<()> {
+    if !x.defined() || x.kind() != Kind::Double || x.device() != Device::Cpu || x.numel() == 0 {
+        return Err(invalid(
+            "gradient checks require nonempty CPU Float64 tensors",
+        ));
+    }
+    let _ = x.f_as_strided([0], [1], None)?;
+    if x.f_isfinite()?.f_all()?.f_int64_value(&[])? == 0 {
+        return Err(invalid("gradient-check inputs and outputs must be finite"));
+    }
+    Ok(())
 }
 
 fn validate_tolerances(rtol: f64, atol: f64) -> Result<()> {

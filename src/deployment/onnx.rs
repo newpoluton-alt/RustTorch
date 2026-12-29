@@ -333,6 +333,86 @@ fn int_attr(
         None => default.ok_or_else(|| error(format!("missing ONNX attribute {name}"))),
     }
 }
+fn float_attr(attrs: &mut BTreeMap<String, Attribute>, name: &str, default: f32) -> Result<f32> {
+    match attrs.remove(name) {
+        Some(a) if a.kind == 1 => a
+            .float
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| error(format!("missing or non-finite ONNX {name}"))),
+        Some(_) => Err(error(format!("ONNX {name} requires a float"))),
+        None => Ok(default),
+    }
+}
+fn sizes<const N: usize>(
+    attrs: &mut BTreeMap<String, Attribute>,
+    name: &str,
+    default: Option<[i64; N]>,
+) -> Result<[i64; N]> {
+    match attrs.remove(name) {
+        Some(a) if a.kind == 7 => a
+            .ints
+            .try_into()
+            .map_err(|_| error(format!("ONNX {name} requires {N} integers"))),
+        Some(_) => Err(error(format!("ONNX {name} requires an integer list"))),
+        None => default.ok_or_else(|| error(format!("missing ONNX attribute {name}"))),
+    }
+}
+
+fn image_op(
+    op: &str,
+    attrs: &mut BTreeMap<String, Attribute>,
+    operands: &[String],
+    constants: &BTreeMap<String, TensorProto>,
+) -> Result<Operator> {
+    if let Some(a) = attrs.remove("auto_pad")
+        && (a.kind != 3 || a.string.as_deref() != Some(b"NOTSET"))
+    {
+        return Err(error(
+            "ONNX Conv/MaxPool requires explicit padding or NOTSET",
+        ));
+    }
+    let [top, left, bottom, right] = sizes(attrs, "pads", Some([0; 4]))?;
+    if top != bottom || left != right {
+        return Err(error("asymmetric ONNX image padding is unsupported"));
+    }
+    let padding = [top, left];
+    let stride = sizes(attrs, "strides", Some([1; 2]))?;
+    let dilation = sizes(attrs, "dilations", Some([1; 2]))?;
+    if op == "Conv" {
+        if attrs.contains_key("kernel_shape") {
+            let kernel = sizes::<2>(attrs, "kernel_shape", None)?;
+            let weight = operands
+                .get(1)
+                .and_then(|n| constants.get(n))
+                .ok_or_else(|| {
+                    error("ONNX Conv kernel_shape requires constant weight dimensions")
+                })?;
+            if weight.dims.get(2..) != Some(kernel.as_slice()) {
+                return Err(error("ONNX Conv kernel_shape disagrees with weight"));
+            }
+        }
+        Ok(Operator::Conv2d {
+            stride,
+            padding,
+            dilation,
+            groups: int_attr(attrs, "group", Some(1))?,
+        })
+    } else {
+        if int_attr(attrs, "ceil_mode", Some(0))? != 0
+            || int_attr(attrs, "storage_order", Some(0))? != 0
+        {
+            return Err(error(
+                "ONNX MaxPool requires floor mode and row-major storage",
+            ));
+        }
+        Ok(Operator::MaxPool2d {
+            kernel_size: sizes(attrs, "kernel_shape", None)?,
+            stride,
+            padding,
+            dilation,
+        })
+    }
+}
 fn attribute_check(a: &Attribute) -> Result<()> {
     if !a.reference.is_empty()
         || a.graph.is_some()
@@ -343,7 +423,7 @@ fn attribute_check(a: &Attribute) -> Result<()> {
         || !a.sparse_tensors.is_empty()
         || !a.tensors.is_empty()
         || !a.strings.is_empty()
-        || a.string.is_some()
+        || (a.string.is_some() && a.name != "auto_pad")
         || !a.floats.is_empty()
     {
         return Err(error("unsupported ONNX attribute payload"));
@@ -352,6 +432,7 @@ fn attribute_check(a: &Attribute) -> Result<()> {
         a.int.is_some(),
         a.float.is_some(),
         a.tensor.is_some(),
+        a.string.is_some(),
         !a.ints.is_empty(),
     ]
     .iter()
@@ -527,10 +608,23 @@ pub(super) fn load(path: &Path) -> Result<Model> {
             "Relu" => Operator::Relu,
             "Sigmoid" => Operator::Sigmoid,
             "Tanh" => Operator::Tanh,
+            "Softmax" => Operator::Softmax(int_attr(&mut attrs, "axis", Some(-1))?),
+            "GlobalAveragePool" => Operator::GlobalAvgPool2d,
+            "BatchNormalization" => {
+                if int_attr(&mut attrs, "training_mode", Some(0))? != 0 {
+                    return Err(error("ONNX BatchNormalization requires inference mode"));
+                }
+                // Momentum is unused when the running statistics are frozen.
+                float_attr(&mut attrs, "momentum", 0.9)?;
+                Operator::BatchNorm2dEval {
+                    eps: f64::from(float_attr(&mut attrs, "epsilon", 1e-5)?),
+                }
+            }
             "Add" => Operator::Add,
             "Sub" => Operator::Subtract,
             "Mul" => Operator::Multiply,
             "MatMul" => Operator::Matmul,
+            "Conv" | "MaxPool" => image_op(&node.op, &mut attrs, &operands, &constants)?,
             "Transpose" => {
                 let axes = match attrs.remove("perm") {
                     Some(a) if a.kind == 7 => a.ints,
@@ -731,20 +825,55 @@ pub(super) fn load(path: &Path) -> Result<Model> {
         }
         program.output_tree = tree;
     }
-    Model::from_artifact(
+    let loaded = Model::from_artifact(
         Artifact {
             program,
             storages,
             state,
         },
         Device::Cpu,
-    )
+    )?;
+    if loaded
+        .program()
+        .operations
+        .iter()
+        .any(|op| op.operator.requires_shape_validation())
+    {
+        let inferred = infer_specs(&loaded)?;
+        for value in &graph.outputs {
+            let declared = value_spec(value)?;
+            let actual = &inferred[&declared.name];
+            if actual.dtype != declared.dtype
+                || actual.dimensions.len() != declared.dimensions.len()
+                || actual
+                    .dimensions
+                    .iter()
+                    .zip(declared.dimensions)
+                    .any(|(actual, declared)| {
+                        matches!(declared, Dimension::Known(_)) && *actual != declared
+                    })
+            {
+                return Err(error(
+                    "ONNX image output type or dimensions disagree with graph",
+                ));
+            }
+        }
+    }
+    Ok(loaded)
 }
 fn attr_int(name: &str, n: i64) -> Attribute {
     Attribute {
         name: name.into(),
         kind: 2,
         int: Some(n),
+        ..Default::default()
+    }
+}
+fn attr_sizes(name: &str, sizes: impl Into<Vec<i64>>) -> Attribute {
+    Attribute {
+        name: name.into(),
+        kind: 7,
+        ints: sizes.into(),
         ..Default::default()
     }
 }
@@ -821,10 +950,61 @@ pub(super) fn save(model: &Model, path: &Path) -> Result<()> {
             Operator::Relu => "Relu",
             Operator::Sigmoid => "Sigmoid",
             Operator::Tanh => "Tanh",
+            Operator::Softmax(dim) => {
+                attrs.push(attr_int("axis", *dim));
+                "Softmax"
+            }
+            Operator::GlobalAvgPool2d => "GlobalAveragePool",
+            Operator::BatchNorm2dEval { eps } => {
+                let epsilon = *eps as f32;
+                if !epsilon.is_finite() || epsilon <= 0. {
+                    return Err(error(
+                        "ONNX BatchNormalization epsilon must fit a positive Float",
+                    ));
+                }
+                attrs.push(Attribute {
+                    name: "epsilon".into(),
+                    kind: 1,
+                    float: Some(epsilon),
+                    ..Default::default()
+                });
+                attrs.push(attr_int("training_mode", 0));
+                "BatchNormalization"
+            }
             Operator::Add => "Add",
             Operator::Subtract => "Sub",
             Operator::Multiply => "Mul",
             Operator::Matmul => "MatMul",
+            Operator::Conv2d {
+                stride,
+                padding,
+                dilation,
+                ..
+            }
+            | Operator::MaxPool2d {
+                stride,
+                padding,
+                dilation,
+                ..
+            } => {
+                attrs.push(attr_sizes("strides", *stride));
+                attrs.push(attr_sizes(
+                    "pads",
+                    [padding[0], padding[1], padding[0], padding[1]],
+                ));
+                attrs.push(attr_sizes("dilations", *dilation));
+                match operation.operator {
+                    Operator::Conv2d { groups, .. } => {
+                        attrs.push(attr_int("group", groups));
+                        "Conv"
+                    }
+                    Operator::MaxPool2d { kernel_size, .. } => {
+                        attrs.push(attr_sizes("kernel_shape", kernel_size));
+                        "MaxPool"
+                    }
+                    _ => unreachable!(),
+                }
+            }
             Operator::Linear => {
                 let transposed = fresh();
                 nodes.push(node(

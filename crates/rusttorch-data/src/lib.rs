@@ -120,8 +120,9 @@
 //! [`DataLoaderBuilder`] demonstrates variable-length padding with [`FnCollate`]
 //! and inference without an extra batch dimension using `without_batching()`.
 //! [`StreamDataLoaderBuilder`] demonstrates lazy, independently owned shards
-//! when records do not have random-access indices. All shards are merged
-//! before batching, so `drop_last` drops at most one global tail.
+//! when records do not have random-access indices. Global batching drops at
+//! most one tail. [`StreamDataLoaderBuilder::worker_local_batches`] applies
+//! `drop_last` independently to each shard.
 //!
 //! # Resume a training job
 //!
@@ -146,6 +147,7 @@ mod limits;
 mod loader;
 mod memory;
 mod pin_memory;
+mod process;
 mod sampler;
 mod stream;
 mod transform;
@@ -180,6 +182,7 @@ pub use loader::{
 };
 pub use memory::{MemoryDisabled, MemoryEnabled, MemoryFootprint};
 pub use pin_memory::{Auto, Explicit, PinDisabled, PinEnabled, PinMemory, PinMemoryStatus};
+pub use process::ProcessTensorDataset;
 pub use sampler::{
     BatchSampler, BatchSamplerState, BatchSource, BatchSourceCheckpoint, DistributedConfiguration,
     DistributedSampler, DistributedSamplerState, FnBatchSource, FnSampler, RandomReplacement,

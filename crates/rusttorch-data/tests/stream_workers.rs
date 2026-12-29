@@ -189,6 +189,138 @@ fn records_factory(
     }
 }
 
+fn uneven_batches(local: bool, drop_last: bool) -> Vec<Vec<usize>> {
+    let rows =
+        |range: std::ops::Range<usize>| range.map(|i| (Some(i as u64), i as u64, i)).collect();
+    let builder =
+        StreamDataLoaderBuilder::new(records_factory(vec![rows(0..3), rows(3..8)], Some(8)))
+            .workers(2)
+            .prefetch_factor(1)
+            .batch_size(4)
+            .drop_last(drop_last)
+            .collate(VecCollate);
+    let mut loader = if local {
+        builder.worker_local_batches()
+    } else {
+        builder
+    }
+    .build()
+    .unwrap();
+    assert_eq!(loader.len(), if local { None } else { Some(2) });
+    loader.iter().collect::<Result<Vec<_>, _>>().unwrap()
+}
+
+#[test]
+fn worker_local_batches_keep_or_drop_each_uneven_tail() {
+    for drop_last in [false, true] {
+        assert_eq!(
+            uneven_batches(false, drop_last),
+            [vec![0, 1, 2, 3], vec![4, 5, 6, 7]]
+        );
+    }
+    assert_eq!(
+        uneven_batches(true, false),
+        [vec![0, 1, 2], vec![3, 4, 5, 6], vec![7]]
+    );
+    assert_eq!(uneven_batches(true, true), [vec![3, 4, 5, 6]]);
+}
+
+#[test]
+#[ignore = "requires the locked Python and PyTorch environment"]
+fn worker_local_batches_match_pinned_pytorch_iterable_workers() {
+    let output = std::process::Command::new(
+        std::env::var("RUSTTORCH_PYTHON").unwrap_or_else(|_| "python3".into()),
+    )
+    .arg("tests/stream_batching.py")
+    .output()
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let expected: Vec<Vec<Vec<usize>>> = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        expected,
+        [uneven_batches(true, false), uneven_batches(true, true)]
+    );
+}
+
+#[test]
+fn worker_local_batches_validate_modes_lengths_and_reuse() {
+    let builder = || {
+        StreamDataLoaderBuilder::new(ModuloFactory {
+            length: 13,
+            exact: true,
+        })
+        .workers(3)
+        .batch_size(2)
+        .collate(VecCollate)
+        .worker_local_batches()
+    };
+    assert!(builder().ordered(false).build().is_err());
+    let as_i64 = FnTransform::new(|x: usize, _: &TaskContext| Ok::<_, Infallible>(x as i64));
+    assert!(
+        builder()
+            .transform(as_i64)
+            .prefetch_bytes(std::num::NonZeroUsize::new(32).unwrap())
+            .build()
+            .is_err()
+    );
+    assert!(builder().batch_size(usize::MAX).build().is_err());
+    assert_eq!(builder().workers(1).build().unwrap().len(), Some(7));
+    assert_eq!(builder().batch_size(1).build().unwrap().len(), Some(13));
+    let mut loader = builder()
+        .prefetch_factor(6)
+        .persistent_workers(true)
+        .build()
+        .unwrap();
+    assert_eq!(loader.iter().next().unwrap().unwrap(), [0, 3]);
+    for _ in 0..2 {
+        assert_eq!(
+            loader.iter().collect::<Result<Vec<_>, _>>().unwrap(),
+            [
+                vec![0, 3],
+                vec![1, 4],
+                vec![2, 5],
+                vec![6, 9],
+                vec![7, 10],
+                vec![8, 11],
+                vec![12]
+            ]
+        );
+    }
+    let mut unsized_shards =
+        StreamDataLoaderBuilder::new(records_factory(vec![vec![], vec![(None, 42, 42)]], None))
+            .workers(2)
+            .worker_local_batches()
+            .collate(VecCollate)
+            .build()
+            .unwrap();
+    assert_eq!(
+        unsized_shards
+            .iter()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap(),
+        [vec![42]]
+    );
+
+    let mut incorrect =
+        StreamDataLoaderBuilder::new(records_factory(vec![vec![], vec![(None, 1, 1)]], Some(2)))
+            .workers(2)
+            .batch_size(3)
+            .worker_local_batches()
+            .collate(VecCollate)
+            .build()
+            .unwrap();
+    let mut iter = incorrect.iter();
+    assert!(matches!(
+        iter.next(),
+        Some(Err(LoaderError::StreamProtocol { .. }))
+    ));
+    assert!(iter.next().is_none());
+}
+
 fn assert_protocol_once(factory: RecordsFactory, expected_sequence: Option<u64>) {
     let workers = factory.shards.len();
     let mut loader = StreamDataLoaderBuilder::new(factory)

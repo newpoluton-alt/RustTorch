@@ -18,6 +18,13 @@
 
 use crate::{Kind, Reduction, Result, RustTorchError, Tensor, no_grad};
 
+mod continuous;
+mod probability;
+pub use continuous::{Cauchy, Exponential, Laplace, Uniform};
+pub use probability::{
+    Constraint, KlDivergence, Transform, TransformedDistribution, kl_divergence,
+};
+
 /// Independent scalar Gaussian distributions with broadcastable location and scale.
 ///
 /// Scale must be finite and positive. `sample` returns detached observations;

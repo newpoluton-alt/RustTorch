@@ -4,6 +4,10 @@ use rusttorch::{
     distributions::{Bernoulli, Categorical, Normal},
 };
 
+// Other draws must not advance LibTorch's process-wide generator between
+// the reference test's manual_seed calls and its corresponding samples.
+static STREAM: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn close(actual: &Tensor, expected: &[f64]) {
     let values = Vec::<f64>::try_from(actual.to_kind(Kind::Double).reshape([-1])).unwrap();
     assert_eq!(values.len(), expected.len());
@@ -14,6 +18,7 @@ fn close(actual: &Tensor, expected: &[f64]) {
 
 #[test]
 fn continuous_samples_and_scores_have_the_expected_gradient_boundary() -> Result<()> {
+    let _exclusive = STREAM.lock().unwrap();
     let mean = Tensor::from_slice(&[0_f64, 2.]).set_requires_grad(true);
     let scale = Tensor::from(0.5_f64).set_requires_grad(true);
     let distribution = Normal::new(&mean, &scale)?;
@@ -40,6 +45,7 @@ fn continuous_samples_and_scores_have_the_expected_gradient_boundary() -> Result
 
 #[test]
 fn discrete_distributions_broadcast_scores_and_preserve_parameter_gradients() -> Result<()> {
+    let _exclusive = STREAM.lock().unwrap();
     let probabilities = Tensor::from_slice(&[0_f64, 1., 0.25]).set_requires_grad(true);
     let bernoulli = Bernoulli::from_probs(&probabilities)?;
     assert!(!bernoulli.sample(&[2])?.requires_grad());
@@ -137,6 +143,7 @@ fn distribution_scores_samples_and_gradients_match_pinned_python() -> Result<()>
     let mean = Tensor::from_slice(&[0.1_f64, -0.3]).set_requires_grad(true);
     let scale = Tensor::from(0.7_f64).set_requires_grad(true);
     let normal = Normal::new(&mean, &scale)?;
+    let _exclusive = STREAM.lock().unwrap();
     rusttorch::manual_seed(847);
     let draws = normal.rsample(&[3])?;
     compare(&draws, &reference["normal_draws"]);

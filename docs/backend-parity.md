@@ -72,3 +72,39 @@ and scale gradients, strides, and the scale after an in-place reset. CPU and
 MPS passed on macOS arm64 with MPS CPU fallback disabled, at `rtol=1e-5` and
 `atol=1e-6`. CUDA remains untested for this case.
 [Recorded values and environment](../compat/results/rms-norm-macos-arm64.json).
+
+## Require a device
+
+Run from the checkout with Rust and a Python 3.14 environment containing the
+pinned PyTorch 2.13.0 build, NumPy and SafeTensors on PATH. The standard
+`. scripts/dev-env.sh` environment works for CPU and compatible macOS MPS
+hosts. For CUDA, use a separate environment with the matching NVIDIA build
+and driver. The developer lock selects the CPU distribution on Linux.
+Do not replace that lock or bypass the LibTorch version check.
+The runner uses `python` in an activated virtual environment and `python3`
+on Unix without one. It separates Cargo builds by wheel location, runtime
+version and ABI under `target/qualification-builds/`.
+
+```sh
+scripts/qualify-backend.sh cpu
+scripts/qualify-backend.sh mps
+scripts/qualify-backend.sh cuda
+```
+
+Choose the command for your device. Each requires actual execution, disables
+MPS fallback, checks the exact PyTorch source revision and runs the paired
+behavior cases, Rust training, graph, optimizer, deployment and device-transfer
+tests. Accelerator runs also exercise the native RNG, stream guard, host and
+device event waits, and replay checks. CUDA additionally requires pinned host
+memory, allocator counters and half-precision autocast. These checks require
+a C++20 compiler and the headers from the selected wheel.
+An absent device fails the command. Ordinary workspace tests still allow skips
+on machines without accelerators.
+
+The manually dispatched **Accelerator qualification** workflow runs only on
+`main` on a prepared, isolated self-hosted runner labeled `rusttorch-cuda`
+(Linux) or `rusttorch-mps` (macOS). Provision the matching Python environment
+and toolchain on the runner before dispatch. The workflow retains a JSON report
+with per-case numerical observations and environment details on success. A
+failed job and an unexecuted job provide no evidence of a passing backend.
+Review reports before updating the committed behavior matrix.

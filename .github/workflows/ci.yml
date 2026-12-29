@@ -133,7 +133,7 @@ jobs:
           cargo check -p rusttorch-data --all-targets --locked --all-features
 
       - name: Lint workspace
-        run: cargo clippy --workspace --all-targets --locked --features rusttorch/full -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked --features rusttorch/full,rusttorch/native-runtime -- -D warnings
 
       - name: Test workspace
         run: cargo test --workspace --all-targets --locked --features rusttorch/full
@@ -176,7 +176,7 @@ jobs:
           DOCS_RS: "1"
         run: >-
           cargo check -p rusttorch --all-targets --locked --no-default-features
-          --features doc-only,full
+          --features doc-only,full,native-runtime
 
       - name: Build docs.rs documentation
         env:
@@ -184,7 +184,7 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: >-
           cargo doc -p rusttorch --no-deps --locked --no-default-features
-          --features doc-only,full
+          --features doc-only,full,native-runtime
 
       - name: Inspect rusttorch-core package
         run: cargo package -p rusttorch-core --locked --list | tee "$RUNNER_TEMP/rusttorch-core-package-files.txt"
@@ -271,7 +271,7 @@ jobs:
         if: matrix.package == 'rusttorch'
         env:
           DOCS_RS: "1"
-        run: cargo check -p rusttorch --all-targets --locked --no-default-features --features doc-only,full
+        run: cargo check -p rusttorch --all-targets --locked --no-default-features --features doc-only,full,native-runtime
 
       - name: Check CLI package on the MSRV
         if: matrix.package == 'rusttorch-cli'
@@ -388,6 +388,16 @@ jobs:
           cmake -S tests/native-runtime -B target/native-probes -DCMAKE_PREFIX_PATH="$torch_cmake" -DCMAKE_BUILD_TYPE=Release
           cmake --build target/native-probes --config Release --parallel 2
           ctest --test-dir target/native-probes -C Release --output-on-failure
+
+      - name: Test native CPU generator and forward differentiation
+        run: cargo test --locked -p rusttorch --features native-runtime --test native_training --test transforms -- --include-ignored
+
+      - name: Exercise native dispatch, profiling, DLPack and file rendezvous
+        run: cargo test --locked -p rusttorch --features native-runtime --test native_runtime --test native_interop --test callbacks
+
+      - name: Compare native model loading and c10d with Python
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p rusttorch --features native-runtime --test native_interop -- --ignored
 
       - name: Test loader runtime and conditional CUDA pinning
         run: cargo test -p rusttorch-data --tests --locked

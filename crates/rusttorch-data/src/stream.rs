@@ -97,7 +97,8 @@ impl LogicalSampleId {
 
 /// An owned sample plus its ordering and reproducibility identifiers.
 ///
-/// Ordered loaders require a `sequence`; completion-order loaders may use
+/// Global ordered loaders require a `sequence`. Completion order and
+/// [worker-local batching](StreamDataLoaderBuilder::worker_local_batches) allow
 /// `None`. All records require a stable `logical_id` for sample-local randomness.
 /// See [`StreamDataLoaderBuilder`] for a complete lazy source implementation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1457,6 +1458,7 @@ struct StreamConfiguration {
     workers: usize,
     batch_size: usize,
     drop_last: bool,
+    worker_local: bool,
     prefetch_factor: usize,
     ordered: bool,
     persistent_workers: bool,
@@ -1481,6 +1483,7 @@ impl Default for StreamConfiguration {
             workers: 1,
             batch_size: 1,
             drop_last: false,
+            worker_local: false,
             prefetch_factor: 2,
             ordered: true,
             persistent_workers: false,
@@ -1541,6 +1544,13 @@ impl Default for StreamConfiguration {
 ///         .collate(VecCollate).build()?;
 ///     let batches = loader.iter().collect::<Result<Vec<_>, _>>()?;
 ///     assert_eq!(batches, [vec![0, 1], vec![2, 3], vec![4]]);
+///
+///     // Keep each worker's rows together, dropping its own incomplete batch.
+///     let mut local = StreamDataLoaderBuilder::new(Rows(5))
+///         .workers(2).batch_size(2).worker_local_batches().drop_last(true)
+///         .collate(VecCollate).build()?;
+///     let batches = local.iter().collect::<Result<Vec<_>, _>>()?;
+///     assert_eq!(batches, [vec![0, 2], vec![1, 3]]);
 ///     Ok(())
 /// }
 /// ```
@@ -1549,9 +1559,9 @@ impl Default for StreamConfiguration {
 ///
 /// - Defaults: one worker, ordered delivery, batch size one, keeping the final
 ///   tail, and prefetch factor two. Unlike map loaders, workers must be positive.
-/// - [`Self::drop_last`] applies after all shards are merged: uneven shards do
-///   not each lose a separate tail.
-/// - [`Self::prefetch_factor`] limits outstanding **records** per worker. Ordered
+/// - [`Self::drop_last`] applies after all shards are merged by default.
+///   [`Self::worker_local_batches`] applies it independently to each shard.
+/// - [`Self::prefetch_factor`] limits outstanding **records** per worker. Global
 ///   IDs must start at zero without gaps or duplicates. If higher IDs fill the
 ///   whole window before the next ID can be reached, iteration returns a protocol
 ///   error; adjust sharding or the factor to keep that next record reachable.
@@ -1615,15 +1625,31 @@ impl<S, C, F, I, M, N, K> StreamDataLoaderBuilder<S, C, F, I, M, N, K> {
         self
     }
 
-    /// Sets the global coordinator batch size.
+    /// Sets the coordinator batch size for global or worker-local batches.
     pub fn batch_size(mut self, batch_size: usize) -> Self {
         self.configuration.batch_size = batch_size;
         self
     }
 
-    /// Selects whether the one final global short batch is omitted.
+    /// Omits the final short batch globally or once per shard in worker-local mode.
     pub fn drop_last(mut self, drop_last: bool) -> Self {
         self.configuration.drop_last = drop_last;
+        self
+    }
+
+    /// Keeps each shard's samples together and applies [`Self::drop_last`] per worker.
+    ///
+    /// The coordinator takes one batch at a time in worker-ID round robin,
+    /// skipping exhausted workers and preserving each shard's iterator order.
+    /// Sequence IDs are optional and ignored for sorting. Logical IDs still
+    /// drive sample randomness. For shards of 3 and 5 rows with batch size 4,
+    /// the batch lengths are 3, 4 and 1, or only 4 with `drop_last(true)`.
+    ///
+    /// This mode requires ordered delivery without byte budgets or exact
+    /// checkpointing. Prefetch remains bounded in records per worker.
+    /// [`StreamDataLoaderBuilder`] shows both modes on the same input.
+    pub fn worker_local_batches(mut self) -> Self {
+        self.configuration.worker_local = true;
         self
     }
 
@@ -1688,13 +1714,13 @@ impl<S, C, F, I, M, N, K> StreamDataLoaderBuilder<S, C, F, I, M, N, K> {
         }
     }
 
-    /// Selects globally sequenced or completion-order delivery.
+    /// Selects ordered or completion-order delivery. Worker-local batches require ordering.
     pub fn ordered(mut self, ordered: bool) -> Self {
         self.configuration.ordered = ordered;
         self
     }
 
-    /// Selects globally sequenced or completion-order delivery.
+    /// Alias for [`Self::ordered`].
     pub fn in_order(self, in_order: bool) -> Self {
         self.ordered(in_order)
     }
@@ -1799,6 +1825,14 @@ impl<S, C, F, I, M, N, K> StreamDataLoaderBuilder<S, C, F, I, M, N, K> {
         I: WorkerInit,
         M: StreamMemoryPolicy,
     {
+        if self.configuration.worker_local
+            && (!self.configuration.ordered || self.configuration.prefetch_bytes.is_some())
+        {
+            return Err(invalid_configuration(
+                "worker_local_batches",
+                "worker-local batches require ordered delivery without a byte budget",
+            ));
+        }
         let pin_memory_status = resolve_stream_pin(self.configuration.pin_memory)?;
         if self.configuration.workers == 0 {
             return Err(invalid_configuration(
@@ -1978,7 +2012,7 @@ impl<S, C, F, I, Q> StreamDataLoaderBuilder<S, C, F, I, MemoryEnabled, PinEnable
 /// Create it with [`StreamDataLoaderBuilder`], whose example reads lazy disjoint
 /// shards into global batches. Call [`Self::iter`] for each pass and
 /// [`Self::set_epoch`] before the next epoch when transforms use task randomness.
-/// [`Self::len`] is the global batch count when the factory knows its exact length.
+/// [`Self::len`] reports the batch count when the source length determines it.
 ///
 /// Each pass creates new source iterators. Persistent mode keeps worker threads
 /// and transforms across passes; dropping this owner shuts them down and joins
@@ -2025,8 +2059,17 @@ where
     I: WorkerInit,
     M: StreamMemoryPolicy,
 {
-    /// Returns the exact global batch count when the factory is sized.
+    /// Returns the exact batch count when the factory's total length suffices.
+    /// With several workers and worker-local batches larger than one, the
+    /// shard lengths are unknown, so a nonempty stream returns `None`.
     pub fn len(&self) -> Option<usize> {
+        if self.configuration.worker_local
+            && self.configuration.workers > 1
+            && self.configuration.batch_size > 1
+            && self.exact_len != Some(0)
+        {
+            return None;
+        }
         self.exact_len.map(|length| {
             let complete = length / self.configuration.batch_size;
             complete
@@ -2248,6 +2291,7 @@ where
             run_context,
             generation,
             ordered: self.configuration.ordered,
+            batch_worker: self.configuration.worker_local.then_some(0),
             timeout: self.configuration.timeout,
             batch_size: self.configuration.batch_size,
             drop_last: self.configuration.drop_last,
@@ -2267,7 +2311,7 @@ where
     }
 }
 
-/// One pass over a [`StreamDataLoader`], yielding globally collated batches.
+/// One pass over a [`StreamDataLoader`], yielding coordinator-collated batches.
 ///
 /// Read each `Result` before updating the model so a source, transform or
 /// collation failure is handled at a visible batch boundary. Dropping this
@@ -2287,6 +2331,7 @@ where
     run_context: WorkerRunContext,
     generation: u64,
     ordered: bool,
+    batch_worker: Option<usize>,
     timeout: Option<Duration>,
     batch_size: usize,
     drop_last: bool,
@@ -2373,11 +2418,9 @@ where
             permit,
         } = buffered;
         let next_sequence = if self.ordered {
-            let Some(next) = record
-                .sequence
-                .expect("ordered records are validated")
-                .checked_next()
-            else {
+            // Ordered global records have already matched this position.
+            // For worker-local batches it counts records including dropped tails.
+            let Some(next) = self.next_sequence.checked_add(1) else {
                 self.run_context.cancel();
                 if self.return_credit(worker).is_err() {
                     self.close(true);
@@ -2390,7 +2433,7 @@ where
                     "stream sequence identifier overflowed",
                 ));
             };
-            Some(next.get())
+            Some(next)
         } else {
             None
         };
@@ -2409,6 +2452,16 @@ where
     }
 
     fn finish_batch(&mut self) -> std::result::Result<C::Batch, StreamLoaderError<S, C, F, I>> {
+        if let Some(worker) = &mut self.batch_worker {
+            let workers = self
+                .pool
+                .as_ref()
+                .expect("active stream pool")
+                .pool()
+                .terminal
+                .len();
+            *worker = (*worker + 1) % workers;
+        }
         let mut replacement = Vec::new();
         if replacement.try_reserve_exact(self.batch_size).is_err() {
             self.close(false);
@@ -2537,17 +2590,40 @@ where
         }
         let mut deadline_armed = false;
         loop {
+            let key = self
+                .batch_worker
+                .map_or(self.next_sequence, |worker| worker as u64);
             if self.ordered
                 && let Some(index) = self
                     .completed
                     .iter()
-                    .position(|(sequence, _)| *sequence == self.next_sequence)
+                    .position(|(sequence, _)| *sequence == key)
             {
-                let (_, buffered) = self.completed.swap_remove(index);
+                // In worker-local mode all records for a shard share one key.
+                // Keep their FIFO order in the existing bounded credit window.
+                let (_, buffered) = if self.batch_worker.is_some() {
+                    self.completed.remove(index)
+                } else {
+                    self.completed.swap_remove(index)
+                };
                 match self.consume(buffered) {
                     Ok(true) => return Some(self.finish_batch()),
                     Ok(false) => continue,
                     Err(error) => return Some(Err(error)),
+                }
+            }
+
+            if let Some(worker) = self.batch_worker {
+                let pool = self.pool.as_ref().expect("active stream pool").pool();
+                // End markers can precede consumption of a buffered shard.
+                // The last shard uses the common length and tail checks below.
+                if pool.terminal[worker] && (!pool.all_terminal() || !self.completed.is_empty()) {
+                    if !self.drop_last && !self.partial.is_empty() {
+                        return Some(self.finish_batch());
+                    }
+                    self.partial.clear();
+                    self.batch_worker = Some((worker + 1) % pool.terminal.len());
+                    continue;
                 }
             }
 
@@ -2740,6 +2816,10 @@ where
                             Ok(false) => {}
                             Err(error) => return Some(Err(error)),
                         }
+                        continue;
+                    }
+                    if self.batch_worker.is_some() {
+                        self.completed.push((completion.worker as u64, buffered));
                         continue;
                     }
                     let Some(sequence) = buffered.record.sequence else {

@@ -10,7 +10,7 @@ shape and meaning.
 
 ```toml
 [dependencies]
-rusttorch = { version = "0.5", features = ["vision", "audio", "text", "tabular", "download-libtorch"] }
+rusttorch = { version = "0.6", features = ["vision", "audio", "text", "tabular", "download-libtorch"] }
 ```
 
 All tensor packages use LibTorch **2.13.0**. Install it through
@@ -34,6 +34,25 @@ system FFmpeg linking; install its native prerequisites before enabling it.
 
 ## Train an image classifier
 
+Run the [CNN example](https://github.com/newpoluton-alt/RustTorch/blob/main/examples/cnn.rs)
+from a configured source checkout. The first command uses generated grayscale
+stripes. The second reads an uncompressed MNIST image and label pair from disk.
+
+```sh
+cargo run --example cnn
+cargo run --example cnn --features vision -- train-images-idx3-ubyte train-labels-idx1-ubyte
+```
+
+The CPU example uses 48 images of size 28×28. It trains on 16, saves the
+weights and Adam state, then repeats the next 16-image update from a fresh
+model to check exact recovery. After switching to evaluation mode, it exports
+the convolution, ReLU, max pool and linear classifier to PT2 and ONNX. Both
+reloaded models must reproduce the eager scores for the final 16 images.
+The example removes the temporary files on success. Two updates check that
+the pipeline works. Measuring accuracy requires a full training and test split.
+
+### Load images from class folders
+
 Use one subdirectory per class, such as `train/cats/a.jpg` and
 `train/dogs/b.png`. The reader sorts class names and file paths, so label IDs
 stay stable. A transform prepares each sample before the loader stacks a batch.
@@ -53,7 +72,7 @@ let mut loader = DataLoader::builder(images)
     .workers(2)
     .prefetch_bytes(NonZeroUsize::new(32 * 1024 * 1024).unwrap())
     .transform(FnTransform::new(move |sample: VisionSample, _: &TaskContext| {
-        sample.resize(224, 224, limits)?.to_float()
+        sample.resize(224, 224, limits)?.to_float()?.normalize([0.5; 3], [0.25; 3])
     }))
     .build()?;
 for batch in loader.iter() {
@@ -64,8 +83,19 @@ for batch in loader.iter() {
 # Ok(()) }
 ```
 
+The example uses illustrative RGB statistics. Replace them with values fitted
+on the training split or required by your model. After `to_float()`, use
+`normalize(mean, std)` to subtract the three channel means and divide by
+positive standard deviations. Recover Float pixels with
+`denormalize(mean, std)` before display. Neither step clips values.
+
 For detection, `CocoDetection` returns boxes and keypoints alongside each image.
-Resize, crop and flip keep those targets aligned. Integer masks use nearest
+Resize, crop, horizontal and vertical flips, and `rotate90(turns)` keep those
+targets aligned. Each positive turn rotates counterclockwise. For instance,
+`sample.rotate90(-1)?.vertical_flip()?` rotates clockwise then mirrors rows.
+Quarter turns preserve mask labels without interpolation. Keypoint order
+stays fixed, so apply any semantic left/right remapping separately.
+Resized integer masks use nearest
 indices so category IDs are preserved exactly. For variable-size images, select
 `VecCollate` and let your model process the samples separately. The vision guide
 also covers local MNIST and CIFAR binary records without implicit downloads.
@@ -77,6 +107,33 @@ returns padded waveforms and original frame counts; `TextCollator` returns token
 IDs and explicit attention masks. Use these lengths or masks in your model's
 loss so padding does not contribute. Audio sample rate remains explicit;
 resample recordings deliberately before collating different rates.
+
+### Capture changes in speech features
+
+Before feature extraction, `wave.preemphasis(0.97)?` keeps the first sample
+of each channel and subtracts 97% of the preceding sample at each subsequent
+frame. The coefficient can range from zero to one. Use the same setting during
+training and evaluation.
+
+For feature tensors with time on the last axis, use a centered odd window
+of at least three frames to estimate the local slope. `compute_deltas`
+replicates boundary values, preserves shape and keeps the gradient path.
+Apply it to each recording before padding to avoid fitting slopes to silence.
+
+```rust
+# #[cfg(feature = "audio")]
+# fn run() -> Result<(), Box<dyn std::error::Error>> {
+use rusttorch::{Device, Kind, Tensor, audio::compute_deltas, data::ResourceLimits};
+let limits = ResourceLimits::default();
+let features = Tensor::ones([1, 13, 80], (Kind::Float, Device::Cpu));
+let velocity = compute_deltas(&features, 5, limits)?;
+let acceleration = compute_deltas(&velocity, 5, limits)?;
+let combined = Tensor::cat(&[features, velocity, acceleration], 1);
+assert_eq!(combined.size(), [1, 39, 80]);
+# Ok(()) }
+```
+
+### Batch text by token count
 
 For text, measure token lengths with the same tokenizer and truncation policy
 that you use while loading. `TokenBudgetSampler` limits padded work using

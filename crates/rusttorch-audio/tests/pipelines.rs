@@ -243,3 +243,80 @@ fn audio_noise_and_downsampling_bound_host_payload_before_allocation() {
     };
     assert!(wave.resample(800, limits).is_err());
 }
+
+#[test]
+fn preemphasis_and_deltas_match_pinned_values_and_gradients() {
+    let data: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/numerical.json")).unwrap();
+    let values = |key: &str| {
+        Tensor::from_slice(
+            &data[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_f64().unwrap())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let x = values("input").reshape([2, 8]).set_requires_grad(true);
+    let filtered = Waveform::new(x.shallow_clone(), 16000, 1.25)
+        .unwrap()
+        .preemphasis(0.97)
+        .unwrap();
+    assert_eq!(filtered.time_origin, 1.25);
+    assert_eq!(filtered.sample_rate, 16000);
+    assert_eq!(filtered.channel_layout, ChannelLayout::Stereo);
+    let delta = compute_deltas(&filtered.samples, 5, Default::default()).unwrap();
+    delta.square().sum(Kind::Double).backward();
+    for (name, t) in [
+        ("preemphasis", filtered.samples),
+        ("deltas", delta),
+        ("delta_gradient", x.grad()),
+    ] {
+        assert!(
+            t.reshape([-1]).allclose(&values(name), 1e-8, 1e-9, false),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn audio_transforms_validate_windows_limits_and_short_signals() {
+    let x = Tensor::ones([1, 1], (Kind::Float, Device::Cpu));
+    let wave = || Waveform::new(x.shallow_clone(), 8000, 0.).unwrap();
+    assert!(wave().preemphasis(0.97).unwrap().samples.equal(&x));
+    assert!(wave().preemphasis(f64::NAN).is_err());
+    assert!(wave().preemphasis(1.1).is_err());
+    let empty = Waveform::new(Tensor::zeros([1, 0], (Kind::Float, Device::Cpu)), 8000, 0.).unwrap();
+    assert_eq!(empty.preemphasis(0.95).unwrap().frames(), 0);
+    assert_eq!(
+        compute_deltas(&x, 5, Default::default())
+            .unwrap()
+            .double_value(&[0, 0]),
+        0.
+    );
+    for invalid in [0, 1, 2, 4, u32::MAX] {
+        assert!(compute_deltas(&x, invalid, Default::default()).is_err());
+    }
+    assert!(
+        compute_deltas(
+            &x,
+            5,
+            ResourceLimits {
+                max_tensor_elements: 4,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    assert!(compute_deltas(&x.to_kind(Kind::Int64), 3, Default::default()).is_err());
+    let batch = Tensor::arange(24, (Kind::Double, Device::Cpu))
+        .reshape([2, 3, 4])
+        .transpose(0, 1);
+    let result = compute_deltas(&batch, 3, Default::default()).unwrap();
+    assert_eq!(result.size(), batch.size());
+    assert_eq!(
+        Vec::<f64>::try_from(result.get(2).get(1)).unwrap(),
+        [0.5, 1., 1., 0.5]
+    );
+}
