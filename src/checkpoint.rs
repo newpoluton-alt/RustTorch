@@ -1,8 +1,9 @@
 //! Save a consistent training boundary in one atomic, non-overwriting artifact.
 //!
-//! A checkpoint contains SafeTensors weights, the optimizer's typed state and
-//! application-defined JSON state. Put scheduler/scaler state, exact loader
-//! position and [`crate::reproducibility::TensorRngState`] in that application
+//! Version two stores weights and optimizer moments in separate SafeTensors
+//! members, with optimizer settings and application state in JSON. Version one
+//! archives with JSON moments remain readable. Put scheduler/scaler state, exact
+//! loader position and [`crate::reproducibility::TensorRngState`] in that application
 //! state. Capture them at the same completed-update boundary. No Python pickle
 //! or model code is executed while loading; rebuild the architecture in Rust.
 //!
@@ -35,8 +36,11 @@ use std::{
 };
 use zip::{ZipArchive, ZipWriter, write::FileOptions};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+// SafeTensors 0.3.3 enforces this ceiling when reading but not when serializing.
+const MAX_TENSOR_HEADER: usize = 100_000_000;
 const WEIGHTS: &str = "model.safetensors";
+const MOMENTS: &str = "optimizer.safetensors";
 const OPTIMIZER: &str = "optimizer.json";
 const METADATA: &str = "metadata.json";
 static TEMPORARY_ID: AtomicU64 = AtomicU64::new(0);
@@ -79,11 +83,11 @@ pub type CheckpointResult<T> = std::result::Result<T, CheckpointError>;
 pub struct CheckpointLimits {
     /// Maximum total ZIP file bytes; default 1 GiB.
     pub archive_bytes: usize,
-    /// Maximum SafeTensors payload including header; default 512 MiB.
+    /// Maximum bytes per SafeTensors member including its header; default 512 MiB.
     pub weight_bytes: usize,
     /// Maximum bytes in each JSON member; default 256 MiB.
     pub json_bytes: usize,
-    /// Maximum number of named parameters/buffers; default 100,000.
+    /// Maximum number of tensors per SafeTensors member; default 100,000.
     pub tensors: usize,
 }
 
@@ -118,7 +122,8 @@ pub struct TrainingCheckpoint<S> {
 }
 
 impl<S: DeserializeOwned> TrainingCheckpoint<S> {
-    /// Reads one bounded archive containing exactly the three expected members.
+    /// Reads the four members of a version-two archive or the three members of
+    /// a legacy version-one archive. Only version one embeds moments in JSON.
     ///
     /// Unsupported versions, unknown/duplicate entries, malformed shapes, CRC
     /// failures and excessive sizes return errors. Nothing is extracted to disk.
@@ -134,18 +139,15 @@ impl<S: DeserializeOwned> TrainingCheckpoint<S> {
         let bytes = read_bounded(file, limits.archive_bytes)?;
         // zip 0.6 reserves its file table from the directory count before
         // parsing entries, so validate both ordinary and ZIP64 counts first.
-        crate::deployment::validate_zip_envelope(&bytes, 3, limits.archive_bytes)?;
+        crate::deployment::validate_zip_envelope(&bytes, 4, limits.archive_bytes)?;
         let mut archive = ZipArchive::new(io::Cursor::new(bytes))?;
-        if archive.len() != 3 {
-            return Err(invalid("archive must contain exactly three members"));
-        }
         let mut members = BTreeMap::new();
         let mut total = 0_usize;
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index)?;
             let name = entry.name().to_owned();
             let limit = match name.as_str() {
-                WEIGHTS => limits.weight_bytes,
+                WEIGHTS | MOMENTS => limits.weight_bytes,
                 OPTIMIZER | METADATA => limits.json_bytes,
                 _ => return Err(invalid("unexpected archive member")),
             };
@@ -167,7 +169,7 @@ impl<S: DeserializeOwned> TrainingCheckpoint<S> {
                 )
                 .filter(|&total| total <= limits.archive_bytes)
                 .ok_or_else(|| invalid("combined member payload exceeds archive limit"))?;
-            let content = read_bounded(&mut entry, limit)?;
+            let content = read_bounded(&mut entry, limit.min(limits.archive_bytes))?;
             if content.len() as u64 != entry.size() {
                 return Err(invalid(
                     "archive member's decoded size differs from its directory",
@@ -175,15 +177,22 @@ impl<S: DeserializeOwned> TrainingCheckpoint<S> {
             }
             members.insert(name, content);
         }
+        drop(archive);
+        for name in [WEIGHTS, OPTIMIZER, METADATA] {
+            if !members.contains_key(name) {
+                return Err(invalid(&format!("missing archive member {name}")));
+            }
+        }
         let metadata: Metadata<S> = serde_json::from_slice(&members[METADATA])?;
-        if metadata.version != VERSION {
-            return Err(invalid("unsupported checkpoint schema version"));
-        }
-        let optimizer = serde_json::from_slice(&members[OPTIMIZER])?;
-        let tensors = SafeTensors::deserialize(&members[WEIGHTS])?;
-        if tensors.len() > limits.tensors {
-            return Err(invalid("too many named tensors"));
-        }
+        let moments = match (metadata.version, members.get(MOMENTS)) {
+            (1, None) => None,
+            (VERSION, Some(bytes)) => Some(read_tensors(bytes, limits.tensors, false)?),
+            (1 | VERSION, _) => {
+                return Err(invalid("checkpoint members do not match schema version"));
+            }
+            _ => return Err(invalid("unsupported checkpoint schema version")),
+        };
+        let tensors = read_tensors(&members[WEIGHTS], limits.tensors, true)?;
         let mut weights = BTreeMap::new();
         for (name, view) in tensors.tensors() {
             if name.is_empty() || name.len() > 4096 || view.shape().len() > 64 {
@@ -214,6 +223,14 @@ impl<S: DeserializeOwned> TrainingCheckpoint<S> {
             }
             weights.insert(name, Tensor::f_from_data_size(&bytes, &shape, kind)?);
         }
+        let optimizer = match moments {
+            Some(moments) => OptimizerState::from_checkpoint(
+                serde_json::from_slice(&members[OPTIMIZER])?,
+                &weights,
+                &moments,
+            )?,
+            None => serde_json::from_slice(&members[OPTIMIZER])?,
+        };
         Ok(Self {
             weights,
             optimizer,
@@ -330,14 +347,73 @@ pub fn save<S: Serialize>(
     if fs::symlink_metadata(path).is_ok() {
         return Err(invalid("checkpoint destination already exists"));
     }
-    let variables = store.variables().into_iter().collect::<BTreeMap<_, _>>();
+    ensure_optimizer_store(store, optimizer)?;
+    let weights = encode_tensors(store.variables().into_iter().collect(), WEIGHTS, limits)?;
+    let (optimizer_state, slots) = optimizer.checkpoint_parts()?;
+    let json_limit = limits.json_bytes.min(limits.archive_bytes);
+    let optimizer_json = json_bounded(&optimizer_state, json_limit)?;
+    let moments = encode_tensors(slots, MOMENTS, limits)?;
+    let metadata = json_bounded(
+        &Metadata {
+            version: VERSION,
+            state,
+        },
+        json_limit,
+    )?;
+    let members = [
+        (WEIGHTS, weights.as_slice()),
+        (MOMENTS, moments.as_slice()),
+        (OPTIMIZER, optimizer_json.as_slice()),
+        (METADATA, metadata.as_slice()),
+    ];
+    let mut remaining = limits.archive_bytes;
+    for (_, bytes) in members {
+        remaining = remaining
+            .checked_sub(bytes.len())
+            .ok_or_else(|| invalid("combined member payload exceeds archive limit"))?;
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let (temporary, file) = create_temporary(parent)?;
+    let cleanup = Temporary(temporary.clone());
+    let mut zip = ZipWriter::new(file);
+    let options = FileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored)
+        .unix_permissions(0o600);
+    for (name, bytes) in members {
+        zip.start_file(name, options)?;
+        zip.write_all(bytes)?;
+    }
+    let file = zip.finish()?;
+    check_size("archive", file.metadata()?.len(), limits.archive_bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::hard_link(&temporary, path)?;
+    drop(cleanup);
+    Ok(())
+}
+
+fn encode_tensors(
+    variables: BTreeMap<String, Tensor>,
+    member: &str,
+    limits: CheckpointLimits,
+) -> CheckpointResult<Vec<u8>> {
+    let byte_limit = limits.weight_bytes.min(limits.archive_bytes);
+    // Moment keys add a fixed algorithm slot and slash to the model name.
+    let max_name = if member == MOMENTS { 4096 + 32 } else { 4096 };
     if variables.len() > limits.tensors {
         return Err(invalid("too many named tensors"));
     }
     let mut size = 0_usize;
     let mut payloads = Vec::new();
     for (name, tensor) in variables {
-        if name.is_empty() || name.len() > 4096 || tensor.size().len() > 64 {
+        if name.is_empty()
+            || name == "__metadata__"
+            || name.len() > max_name
+            || tensor.size().len() > 64
+        {
             return Err(invalid("invalid tensor name or rank"));
         }
         let count = tensor.numel();
@@ -346,15 +422,15 @@ pub fn save<S: Serialize>(
             .ok_or_else(|| invalid("tensor byte size overflow"))?;
         size = size
             .checked_add(bytes)
-            .filter(|&n| n <= limits.weight_bytes)
-            .ok_or_else(|| invalid("model exceeds checkpoint weight limit"))?;
+            .filter(|&n| n <= byte_limit)
+            .ok_or_else(|| invalid("SafeTensors member exceeds checkpoint limit"))?;
         let tensor = tensor
             .f_detach()?
             .f_to_device(Device::Cpu)?
             .f_contiguous()?;
         let mut data = Vec::new();
         data.try_reserve_exact(bytes)
-            .map_err(|_| invalid("cannot reserve model payload"))?;
+            .map_err(|_| invalid("cannot reserve tensor payload"))?;
         data.resize(bytes, 0);
         tensor.f_copy_data_u8(&mut data, count)?;
         validate_tensor_bytes(tensor.kind(), &data)?;
@@ -383,43 +459,77 @@ pub fn save<S: Serialize>(
             ))
         })
         .collect::<std::result::Result<Vec<_>, safetensors::SafeTensorError>>()?;
-    let weights = safetensors::tensor::serialize(views, &None)?;
-    check_size(WEIGHTS, weights.len() as u64, limits.weight_bytes)?;
-    let optimizer_state = optimizer.state_dict()?;
-    ensure_optimizer_store(store, optimizer)?;
-    let optimizer_json = json_bounded(&optimizer_state, limits.json_bytes)?;
-    let metadata = json_bounded(
-        &Metadata {
-            version: VERSION,
-            state,
-        },
-        limits.json_bytes,
+    let bytes = safetensors::tensor::serialize(views, &None)?;
+    check_size(member, bytes.len() as u64, byte_limit)?;
+    // The encoder writes an eight-byte length, the padded header and the
+    // contiguous data payload. Never publish a header our reader cannot open.
+    check_size(
+        "SafeTensors header",
+        (bytes.len() - size - 8) as u64,
+        MAX_TENSOR_HEADER,
     )?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let (temporary, file) = create_temporary(parent)?;
-    let cleanup = Temporary(temporary.clone());
-    let mut zip = ZipWriter::new(file);
-    let options = FileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored)
-        .unix_permissions(0o600);
-    for (name, bytes) in [
-        (WEIGHTS, weights.as_slice()),
-        (OPTIMIZER, optimizer_json.as_slice()),
-        (METADATA, metadata.as_slice()),
-    ] {
-        zip.start_file(name, options)?;
-        zip.write_all(bytes)?;
+    Ok(bytes)
+}
+
+fn read_tensors(
+    bytes: &[u8],
+    limit: usize,
+    allow_metadata: bool,
+) -> CheckpointResult<SafeTensors<'_>> {
+    // SafeTensors 0.3.3 parses the header into a map that silently replaces
+    // repeated names. Check the original entries and their bounds first.
+    use serde::de::{Deserializer, Error, MapAccess, Visitor};
+    struct Header {
+        limit: usize,
+        payload: usize,
+        allow_metadata: bool,
     }
-    let file = zip.finish()?;
-    check_size("archive", file.metadata()?.len(), limits.archive_bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::hard_link(&temporary, path)?;
-    drop(cleanup);
-    Ok(())
+    impl<'de> Visitor<'de> for Header {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a checkpoint SafeTensors header")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
+            let mut names = BTreeSet::new();
+            let mut allow_metadata = self.allow_metadata;
+            while let Some(name) = map.next_key::<String>()? {
+                if name == "__metadata__" && allow_metadata {
+                    // Model files can carry one standard string metadata map.
+                    // SafeTensors checks its type when reading the full header.
+                    allow_metadata = false;
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                    continue;
+                }
+                if names.len() >= self.limit {
+                    return Err(M::Error::custom("too many named tensors"));
+                }
+                if name == "__metadata__" || !names.insert(name) {
+                    return Err(M::Error::custom("reserved or duplicate tensor name"));
+                }
+                let info = map.next_value::<safetensors::tensor::TensorInfo>()?;
+                if info.data_offsets.1 > self.payload || info.shape.len() > 64 {
+                    return Err(M::Error::custom("invalid tensor offset or rank"));
+                }
+            }
+            Ok(())
+        }
+    }
+    let (size, rest) = bytes
+        .split_at_checked(8)
+        .ok_or_else(|| invalid("missing tensor header"))?;
+    let size = u64::from_le_bytes(size.try_into().expect("eight-byte header size"));
+    check_size("SafeTensors header", size, MAX_TENSOR_HEADER)?;
+    let (header, data) = rest
+        .split_at_checked(size as usize)
+        .ok_or_else(|| invalid("truncated tensor header"))?;
+    serde_json::Deserializer::from_slice(header).deserialize_map(Header {
+        limit,
+        payload: data.len(),
+        allow_metadata,
+    })?;
+    Ok(SafeTensors::deserialize(bytes)?)
 }
 
 fn ensure_optimizer_store(store: &VarStore, optimizer: &Optimizer) -> CheckpointResult<()> {

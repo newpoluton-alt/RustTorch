@@ -136,19 +136,28 @@ def load_bindings(root, inventory, mapping, ledger):
 
     for row in manifest.get("binding", []):
         key = row.get("id")
-        fields = {"id", "route", "rust_symbol", "source", "source_commit", "evidence", "limitations"}
+        pin = "source_sha256" if "source_sha256" in row else "source_commit"
+        fields = {"id", "route", "rust_symbol", "source", pin, "evidence", "limitations"}
         if set(row) != fields or not _text(key) or key not in kinds or key in routes:
             raise ValueError(f"invalid, duplicate or unknown manual binding {key}")
         symbol = row["rust_symbol"]
         if (not _text(row["route"]) or row["route"] not in ROUTES - {"unresolved"}
                 or symbol not in ledger_rows[targets[key]]["rust_symbols"]):
             raise ValueError(f"{key}: unknown binding route or Rust symbol for ledger target")
-        if (not _source_path(row["source"]) or not _text(row["source_commit"])
-                or not re.fullmatch(r"[0-9a-f]{40}", row["source_commit"])
+        if (not _source_path(row["source"]) or not _text(row[pin])
+                or not re.fullmatch(r"[0-9a-f]{64}" if pin == "source_sha256" else r"[0-9a-f]{40}", row[pin])
                 or not _text(row["limitations"])):
             raise ValueError(f"{key}: incomplete source or limitations")
         if row["route"] == "rust" and not (root / row["source"]).is_file():
             raise ValueError(f"{key}: Rust binding source does not exist")
+        # A local implementation and its binding can land together. Pin
+        # the file itself in this case, normalizing Windows checkouts.
+        if pin == "source_sha256":
+            if row["route"] != "rust":
+                raise ValueError(f"{key}: only local Rust sources can use source_sha256")
+            source = (root / row["source"]).read_bytes().replace(b"\r\n", b"\n")
+            if hashlib.sha256(source).hexdigest() != row[pin]:
+                raise ValueError(f"{key}: Rust binding source digest differs")
         _witness(root, row["evidence"], [symbol])
         routes[key] = row["route"]
 

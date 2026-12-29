@@ -12,8 +12,8 @@ Use this package directly when you only need the data layer.
 
 ```toml
 [dependencies]
-rusttorch-data = { version = "0.5", features = ["download-libtorch"] }
-rusttorch-core = "0.5"
+rusttorch-data = { version = "0.6", features = ["download-libtorch"] }
+rusttorch-core = "0.6"
 ```
 
 `rusttorch-core` supplies `Tensor`, `Kind` and `Device` for tensor pipelines.
@@ -149,7 +149,7 @@ importing the data and core crates separately:
 
 ```toml
 [dependencies]
-rusttorch = { version = "0.5", features = ["download-libtorch"] }
+rusttorch = { version = "0.6", features = ["download-libtorch"] }
 ```
 
 The default collator turns `(Tensor, i64)` samples into `(Tensor, Tensor)`
@@ -306,10 +306,11 @@ initializes per-worker resources once per pool.
 `.prefetch_factor(2)` permits at most `workers * 2` outstanding map batches or
 stream records. Results preserve sampler/global sequence order by default;
 `.ordered(false)` delivers completion order. For streams, each worker owns a
-separate iterator. Ordered records need unique, contiguous global `SequenceId`
+separate iterator. Global ordered records need unique, contiguous `SequenceId`
 values starting at zero. Each record also carries a stable `LogicalSampleId`
-for task randomness. Stream collation and `drop_last` apply globally after
-merging, so uneven shards do not each lose their own tail.
+for task randomness. By default, stream collation and `drop_last` apply after
+merging. Use `.worker_local_batches()` to keep records from different shards
+in separate batches.
 
 For a stream that emits records out of order, the next global ID must remain
 reachable within the prefetch window. Exhausting the window with higher IDs
@@ -390,6 +391,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
     let batches = loader.iter().collect::<Result<Vec<_>, _>>()?;
     assert_eq!(batches, [vec![0, 1], vec![2, 3], vec![4]]);
+    let mut local = StreamDataLoaderBuilder::new(Rows(5))
+        .workers(2)
+        .batch_size(2)
+        .worker_local_batches()
+        .collate(VecCollate)
+        .build()?;
+    let batches = local.iter().collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(batches, [vec![0, 2], vec![1, 3], vec![4]]);
     Ok(())
 }
 ```
@@ -398,6 +407,25 @@ For an existing serial iterator, `batches(iterator, size, drop_last)` is the
 smaller entry point. Use worker shards when a source can be opened independently
 and preparation benefits from concurrency. A source without an exact length
 can leave `exact_len()` at its default `None`.
+
+### Choose where to drop short batches
+
+With two shards containing rows 0–2 and 3–7 and a batch size of four, the
+choice changes both the samples and the number of optimizer updates.
+
+| Mode | `drop_last(false)` | `drop_last(true)` |
+|---|---|---|
+| Global (default) | `[0,1,2,3]`, `[4,5,6,7]` | `[0,1,2,3]`, `[4,5,6,7]` |
+| `worker_local_batches()` | `[0,1,2]`, `[3,4,5,6]`, `[7]` | `[3,4,5,6]` |
+
+Worker-local batching takes turns in worker-ID order and skips exhausted shards.
+Each worker reads and transforms its records in source order. The coordinator
+collates one batch at a time. Global sequence IDs are optional in this mode.
+The loader still bounds outstanding records per worker via `prefetch_factor`.
+When several workers supply a nonempty stream and the batch size exceeds one,
+`len()` returns `None` because total row count does not determine shard lengths.
+Worker-local batching rejects completion order, byte budgets and exact stream
+checkpoints at build time.
 
 ## Checkpoint and resume a training input pipeline
 
@@ -471,7 +499,8 @@ The loader checkpoint covers the input pipeline only.
 | Borrowed map loader or `batches` | Unavailable | Use an owned loader for checkpointing. |
 | Serial owned map | Available | Replay-safe or transactional dataset; checkpointable sampler, transform and collator/converter. |
 | Ordered map workers | Available | Replay-safe dataset; checkpointable sampler, worker transforms and collator/converter. |
-| Ordered stream workers | Available | `CheckpointSourceFactory`, `CheckpointableSource`, checkpointable worker transforms and collator. |
+| Globally ordered stream workers | Available | `CheckpointSourceFactory`, `CheckpointableSource`, checkpointable worker transforms and collator. |
+| Worker-local stream batches | Unavailable | Use global ordered batching for exact replay. |
 | Completion-order workers | Unavailable | Select ordered delivery for exact replay. |
 
 Exact worker modes additionally require no byte budget, no custom worker
@@ -641,3 +670,64 @@ Read the [Rust API reference](https://docs.rs/rusttorch-data) for complete item
 contracts and examples. The [compatibility record](COMPATIBILITY.md) separately
 tracks tested behavior against the project's pinned upstream reference. It is
 an engineering audit, not a prerequisite for using RustTorch's data API.
+
+## Run a trusted decoder in a separate process
+
+`ProcessTensorDataset` starts one external executable per requested index
+batch. Use this when a decoder has a separate runtime or should exit after
+each batch. Set `.workers(2)` for up to two concurrent children per loader.
+The existing loader handles sampling, order, prefetch and collation.
+
+```rust,no_run
+use rusttorch_core::Kind;
+use rusttorch_data::{DataLoader, ProcessTensorDataset, ResourceLimits};
+use std::time::Duration;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let source = ProcessTensorDataset::new(
+        "/opt/row-worker", 500, &[2], Kind::Int64,
+        Duration::from_secs(10), ResourceLimits::default(),
+    )?;
+    let mut loader = DataLoader::builder(source).workers(2).batch_size(16).build()?;
+    let batch = loader.iter().next().unwrap()?;
+    assert_eq!(batch.size(), [16, 2]);
+    Ok(())
+}
+```
+
+The loader passes literal arguments added with `.arg(...)`. The worker gets
+comma-separated decimal indices in `RUSTTORCH_BATCH_INDICES` and an empty
+file in `RUSTTORCH_BATCH_FILE`. Write the requested rows in order including
+repeated indices. Use contiguous native-endian values without a header,
+close the file and exit successfully. For the example above, a standalone
+Rust worker can emit each index and its square.
+
+```rust
+use std::{env, fs::OpenOptions, io::Write};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut output = OpenOptions::new().write(true)
+        .open(env::var("RUSTTORCH_BATCH_FILE")?)?;
+    for token in env::var("RUSTTORCH_BATCH_INDICES")?.split(',') {
+        let i: i64 = token.parse()?;
+        output.write_all(&i.to_ne_bytes())?;
+        output.write_all(&(i * i).to_ne_bytes())?;
+    }
+    output.flush()?;
+    Ok(())
+}
+```
+
+The loader checks the exact file length, maps it as a shared CPU tensor,
+copies the result into owned storage and removes the scratch file. Supported
+kinds are `Uint8`, `Int`, `Int64`, `Float` and `Double`. Each batch is limited
+to 1,024 indices and the configured record, tensor element and decoded byte
+limits. The transient mapping and the copy both occupy address space.
+
+Use an absolute trusted executable path and a trusted temporary directory.
+The child inherits the caller's environment and privileges. There is no
+sandbox. The worker must not replace the file, launch descendants or leave
+other writers active after exit. Timeout and loader cancellation kill and
+reap the direct child. They cannot bound OS calls that block, child memory
+use or temporary disk growth between checks. Persistent loader threads still
+start a new child for each batch. Automatic checkpoint replay is unavailable.

@@ -197,12 +197,48 @@ fn main() -> Result<()> {
 | `Adagrad` | You want step sizes based on accumulated squared gradients | `0.01` |
 | `Adadelta` | You want moving averages of both gradients and updates | `1.0` |
 | `Adamax` | You want adaptive updates using an infinity-norm accumulator | `0.002` |
+| `RAdam` | You want momentum initially and rectified adaptive updates once enough gradients arrive | `0.001` |
+| `Rprop` | You want individual step sizes driven by repeated gradient signs | `0.01` |
 
 These are starting configurations, not guarantees of convergence. Tune the
 learning rate against a validation set. Adam and RMSprop use coupled L2 decay;
 AdamW applies its decay directly to parameters. RMSprop supports momentum and
 centered variance estimates. Optimizers preserve their internal state between
 steps, so construct them once before the training loop.
+
+### Choose rectified or sign-based updates
+
+`RAdam` uses bias-corrected momentum until its variance estimate has more
+than five effective observations. Enable decoupled weight decay to shrink
+parameters separately from the gradient moments.
+
+```rust
+use rusttorch::{DeviceSpec, Kind, Result, Tensor, nn::Sequential, optim::RAdam};
+
+fn main() -> Result<()> {
+    let net = Sequential::builder().linear(3, 1).build(DeviceSpec::Cpu)?;
+    let mut opt = RAdam::builder().betas(0.9, 0.999)
+        .weight_decay(0.01).decoupled_weight_decay(true).build(net.var_store())?;
+    let x = Tensor::ones([8, 3], (Kind::Float, net.device()));
+    for _ in 0..10 {
+        opt.backward_step(&net.forward(&x)?.square().mean(Kind::Float))?;
+    }
+    Ok(())
+}
+```
+
+`Rprop` sets each element's first step size from the group's learning rate.
+Further updates adapt that size using `etas(decrease, increase)` within the
+limits set by `step_sizes(min, max)`. A gradient sign reversal shrinks the
+step and skips the update for that element. Later learning rate changes only
+affect parameters awaiting their first gradient. Nonzero weight decay is
+rejected for Rprop.
+
+Both builders support `maximize(true)`. Both optimizers skip parameters
+without gradients and persist their named tensor state, counters and group
+configuration in RustTorch checkpoints. The implementations handle dense
+real tensors. Python optimizer state dictionaries and fused updates are
+outside this interface.
 
 ## Accumulate and clip gradients
 
@@ -299,6 +335,35 @@ a validation metric and supports min/max mode, patience, threshold, cooldown,
 and a minimum rate per group. Step schedulers after optimizer updates; for
 validation scheduling, call `step(&mut optimizer, metric)` after evaluation.
 Keep the set of parameter groups fixed while using a scheduler.
+
+### Warm up, decay and restart group rates
+
+Use an iteration for each optimizer update or each full epoch. Keep that
+choice consistent throughout the run. The following constructors use the
+PyTorch defaults for optional arguments.
+
+| Constructor | Initial and subsequent rates |
+|---|---|
+| `ConstantLr::with_defaults(&mut optimizer)` | Scales each group to one third immediately. The fifth step triples its current rate. |
+| `LinearLr::with_defaults(&mut optimizer)` | Starts at one third and warms up to the full rate over five steps. |
+| `PolynomialLr::with_defaults(&optimizer)` | Starts at the current rate and reaches zero after five steps with power one. |
+| `CosineAnnealingWarmRestarts::with_defaults(&optimizer, 4)` | Follows a cosine toward zero and returns to the original rates every four epochs. |
+
+Use `new` to configure the interval and curve. The first three schedules
+scale the current group rates, preserving adjustments made during training.
+After the configured interval they leave rates unchanged. Durations must be
+positive. Initial multipliers must be in `(0, 1]` with a finite reciprocal.
+Linear decay may end at zero. Polynomial powers must be finite and nonnegative.
+
+For warm restarts, `CosineAnnealingWarmRestarts::new(&optimizer, 4, 2, 0.00001)`
+restarts at epochs 4, 12 and 28, doubling the period each time. It computes
+rates from the original group rates and a shared minimum, so each call
+overwrites manual changes. Call `schedule.step_at(&mut optimizer, 4.5)?` for
+an explicit fractional epoch. A subsequent `step` advances to 5.5.
+
+Save the scheduler with the matching optimizer and weights. Deserialize it
+directly on resume. Reconstructing a fresh `LinearLr` or `ConstantLr` would
+apply the initial scaling a second time.
 
 ## Scale gradients for mixed precision
 

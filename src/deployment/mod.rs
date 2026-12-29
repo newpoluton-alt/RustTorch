@@ -1,7 +1,11 @@
 #![doc = include_str!("../../docs/deployment.md")]
 
+#[cfg(feature = "native-runtime")]
+pub use crate::native::objects::AotiModel;
+
 mod onnx;
 mod pt2;
+mod spatial;
 mod zip_envelope;
 pub(crate) use zip_envelope::validate_zip_envelope;
 
@@ -144,6 +148,7 @@ impl Tree {
 
 /// Version-one, functional tensor operators; none mutate their operands.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Operator {
     /// Return the same tensor, preserving its storage alias.
     Identity,
@@ -153,6 +158,9 @@ pub enum Operator {
     Sigmoid,
     /// Hyperbolic tangent.
     Tanh,
+    /// Normalize Float or Double values along one axis, keeping the input dtype.
+    /// Negative axes count from the last dimension.
+    Softmax(i64),
     /// Broadcast tensor addition.
     Add,
     /// Broadcast tensor subtraction.
@@ -163,6 +171,39 @@ pub enum Operator {
     Matmul,
     /// Linear transformation with operands input, weight, optional bias.
     Linear,
+    /// NCHW convolution of input, OIHW weight and optional per-output-channel bias.
+    /// See the [image example](self#run-a-convolution-and-pool-image-features).
+    Conv2d {
+        /// Height and width steps.
+        stride: [i64; 2],
+        /// Symmetric zero padding on each spatial axis.
+        padding: [i64; 2],
+        /// Spacing between filter elements on each spatial axis.
+        dilation: [i64; 2],
+        /// Number of independent groups dividing input and output channels.
+        groups: i64,
+    },
+    /// NCHW max pooling with floor rounding and one output tensor of values.
+    /// See the [image example](self#run-a-convolution-and-pool-image-features).
+    MaxPool2d {
+        /// Height and width of the pooling window.
+        kernel_size: [i64; 2],
+        /// Height and width steps.
+        stride: [i64; 2],
+        /// Symmetric implicit negative-infinity padding on each spatial axis.
+        padding: [i64; 2],
+        /// Spacing between samples on each spatial axis.
+        dilation: [i64; 2],
+    },
+    /// Average each NCHW channel over both spatial dimensions, retaining a 1×1 grid.
+    GlobalAvgPool2d,
+    /// Normalize an NCHW input using learned scale, bias and fixed running statistics.
+    /// Operands are input, weight, bias, running mean and running variance in order.
+    /// Both statistics must be named state tensors without gradients.
+    BatchNorm2dEval {
+        /// Positive finite stabilizer added to the variance.
+        eps: f64,
+    },
     /// Reshape to a fixed shape; one `-1` dimension may be inferred.
     Reshape(Vec<i64>),
     /// Flatten the inclusive axis range.
@@ -194,6 +235,21 @@ pub enum Operator {
         /// Common output contract, checked for the selected branch.
         result: ValueSpec,
     },
+}
+
+impl Operator {
+    // Validate these operators at construction, including declared interchange
+    // metadata. Other programs retain their existing lazy shape checks.
+    fn requires_shape_validation(&self) -> bool {
+        matches!(
+            self,
+            Self::Conv2d { .. }
+                | Self::MaxPool2d { .. }
+                | Self::GlobalAvgPool2d
+                | Self::BatchNorm2dEval { .. }
+                | Self::Softmax(_)
+        )
+    }
 }
 
 /// One named operator result and its ordered operands.
@@ -311,8 +367,12 @@ impl Program {
                 | Operator::Relu
                 | Operator::Sigmoid
                 | Operator::Tanh
+                | Operator::Softmax(_)
+                | Operator::MaxPool2d { .. }
+                | Operator::GlobalAvgPool2d
                 | Operator::Transpose { .. }
                 | Operator::Flatten { .. } => arity == 1,
+                Operator::BatchNorm2dEval { eps } => arity == 5 && eps.is_finite() && *eps > 0.,
                 Operator::Reshape(shape) => {
                     arity == 1
                         && shape.len() <= 64
@@ -328,7 +388,7 @@ impl Program {
                 Operator::Add | Operator::Subtract | Operator::Multiply | Operator::Matmul => {
                     arity == 2
                 }
-                Operator::Linear => arity == 2 || arity == 3,
+                Operator::Linear | Operator::Conv2d { .. } => arity == 2 || arity == 3,
                 Operator::Cat(_) => arity > 0,
                 Operator::If {
                     then_branch,
@@ -530,6 +590,7 @@ impl Model {
             };
             state.insert(descriptor.name.clone(), value);
         }
+        spatial::validate(&artifact.program, &state)?;
         Ok(Self {
             artifact,
             state,
@@ -770,6 +831,141 @@ impl Model {
     }
 }
 
+fn trace_shape(tensor: &Tensor) -> Result<Vec<i64>> {
+    if !tensor.defined() || tensor.is_mkldnn() || tensor.f_sparse_dim()? != 0 {
+        return Err(error("tracing requires defined dense strided tensors"));
+    }
+    // Fallible even for native nested tensors, whose ordinary size() panics.
+    Ok(Vec::try_from(tensor.f_internal_shape_as_tensor()?)?)
+}
+
+/// Trace a pure, deterministic, single-output Rust tensor function into TorchScript.
+///
+/// The function runs once on a scoped worker thread using independent, detached
+/// copies of the examples. The native graph is replayed on the examples before
+/// it is returned. Input count, shapes, dtypes and device are checked on each
+/// run and fixed shapes and dtypes survive [`TracedModel::save`].
+///
+/// Use dense Float, Double, Int64 or Bool inputs and output. Example inputs
+/// must total at most 256 MiB. Pass weights as explicit
+/// inputs. Avoid mutation, randomness, Rust branching on tensor values,
+/// dependence on strides or aliases, and thread-local state. Only tensor
+/// operations performed during tracing become part of the graph. The replay
+/// check cannot prove equivalence on other inputs.
+///
+/// ```
+/// use rusttorch::{Tensor, deployment::trace_function};
+/// let example = Tensor::from_slice(&[1_f32, 2.]);
+/// let graph = trace_function(&[example], |args| {
+///     Ok(args[0].f_square()?.f_add_scalar(1.)?)
+/// })?;
+/// let result = graph.run(&[Tensor::from_slice(&[3_f32, 4.])])?;
+/// assert_eq!(Vec::<f32>::try_from(&result[0])?, [10., 17.]);
+/// # Ok::<(), rusttorch::RustTorchError>(())
+/// ```
+pub fn trace_function(
+    examples: &[Tensor],
+    function: impl FnOnce(&[Tensor]) -> Result<Tensor> + Send,
+) -> Result<TracedModel> {
+    if examples.is_empty() || examples.len() > MAX_NODES {
+        return Err(error("expected a nonempty bounded tensor input list"));
+    }
+    let mut inputs = Vec::with_capacity(examples.len());
+    let mut copies = Vec::with_capacity(examples.len());
+    let mut remaining = MAX_BYTES;
+    for (index, tensor) in examples.iter().enumerate() {
+        let shape = trace_shape(tensor)?;
+        let dtype = DType::from_kind(tensor.f_kind()?)?;
+        remaining = remaining
+            .checked_sub(byte_count(&shape, dtype)?)
+            .ok_or_else(|| error("trace examples exceed 256 MiB"))?;
+        if tensor.device() != examples[0].device() {
+            return Err(error("all trace inputs must share one device"));
+        }
+        inputs.push(ValueSpec::new(
+            format!("input_{index}"),
+            dtype,
+            shape.into_iter().map(Dimension::Known).collect(),
+        ));
+        // Distinct Tensor identities also prevent an example supplied twice
+        // from resolving to a single input in the native tracer.
+        copies.push(tensor.f_detach()?.f_detach_copy()?);
+    }
+    // tch 0.26's atm_end_tracing can fail before clearing the thread-local
+    // native tracer (for example on a disconnected result). Never reuse that
+    // thread. Worker and callback errors remain ordinary Rust results.
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("rusttorch-trace".into())
+            .spawn_scoped(scope, move || capture_function(inputs, copies, function))
+            .map_err(mapped)?
+            .join()
+            .map_err(|_| error("tracing worker panicked"))?
+    })
+}
+
+fn capture_function(
+    inputs: Vec<ValueSpec>,
+    examples: Vec<Tensor>,
+    function: impl FnOnce(&[Tensor]) -> Result<Tensor>,
+) -> Result<TracedModel> {
+    let device = examples[0].device();
+    let versions = examples
+        .iter()
+        .map(Tensor::f_internal_version)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut function = Some(function);
+    let mut observed = None;
+    let mut closure = |args: &[Tensor]| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let f = function
+                .take()
+                .ok_or_else(|| error("trace callback repeated"))?;
+            let value = f(args)?;
+            if !value.defined() {
+                return Err(error("trace returned an undefined tensor"));
+            }
+            Ok(value)
+        }))
+        .unwrap_or_else(|_| Err(error("trace callback panicked")));
+        // Even a failed callback must allow tch to finish the trace. Return
+        // a known input temporarily, then discard the resulting module.
+        let output = result.as_ref().unwrap_or(&args[0]).shallow_clone();
+        observed = Some(result);
+        vec![output]
+    };
+    let traced =
+        CModule::create_by_tracing("RustTorchFunction", "forward", &examples, &mut closure);
+    let expected = observed.transpose()?;
+    let mut module = traced?;
+    let expected = expected.ok_or_else(|| error("trace callback did not run"))?;
+    for (tensor, version) in examples.iter().zip(versions) {
+        if tensor.f_internal_version()? != version {
+            return Err(error("trace callback modified an input"));
+        }
+    }
+    module.f_set_eval()?;
+    let actual = module.forward_ts(&examples)?;
+    if expected.device() != device
+        || actual.device() != device
+        || expected.f_kind()? != actual.f_kind()?
+        || trace_shape(&expected)? != trace_shape(&actual)?
+        || !match DType::from_kind(expected.f_kind()?)? {
+            DType::Float | DType::Double => actual.f_allclose(&expected, 1e-5, 1e-6, true)?,
+            DType::Int64 | DType::Bool => actual.f_equal(&expected)?,
+        }
+    {
+        return Err(error(
+            "captured graph does not reproduce the example output",
+        ));
+    }
+    Ok(TracedModel {
+        module,
+        inputs,
+        device,
+    })
+}
+
 /// A real TorchScript module plus RustTorch input guards.
 #[derive(Debug)]
 pub struct TracedModel {
@@ -780,6 +976,9 @@ pub struct TracedModel {
 impl TracedModel {
     /// Executes the saved native graph, checking the retained guards first.
     pub fn run(&self, inputs: &[Tensor]) -> Result<Vec<Tensor>> {
+        for input in inputs {
+            trace_shape(input)?;
+        }
         check_inputs(&self.inputs, inputs, self.device)?;
         let values = inputs
             .iter()
@@ -1017,6 +1216,7 @@ fn evaluate(
             Operator::Relu => x[0].f_relu()?,
             Operator::Sigmoid => x[0].f_sigmoid()?,
             Operator::Tanh => x[0].f_tanh()?,
+            Operator::Softmax(axis) => x[0].f_softmax(*axis, None)?,
             Operator::Add => x[0].f_add(x[1])?,
             Operator::Subtract => x[0].f_sub(x[1])?,
             Operator::Multiply => x[0].f_mul(x[1])?,
@@ -1024,6 +1224,37 @@ fn evaluate(
             Operator::Linear => {
                 crate::nn::functional::linear_backend(x[0], x[1], x.get(2).copied())?
             }
+            Operator::Conv2d {
+                stride,
+                padding,
+                dilation,
+                groups,
+            } => crate::nn::functional::conv2d(
+                x[0],
+                x[1],
+                x.get(2).copied(),
+                *stride,
+                *padding,
+                *dilation,
+                *groups,
+            )?,
+            Operator::MaxPool2d {
+                kernel_size,
+                stride,
+                padding,
+                dilation,
+            } => x[0].f_max_pool2d(*kernel_size, *stride, *padding, *dilation, false)?,
+            Operator::GlobalAvgPool2d => x[0].f_adaptive_avg_pool2d([1, 1])?,
+            Operator::BatchNorm2dEval { eps } => x[0].f_batch_norm(
+                Some(x[1]),
+                Some(x[2]),
+                Some(x[3]),
+                Some(x[4]),
+                false,
+                0.,
+                *eps,
+                false,
+            )?,
             Operator::Reshape(shape) => x[0].f_reshape(shape)?,
             Operator::Flatten { start, end } => x[0].f_flatten(*start, *end)?,
             Operator::Transpose { dim0, dim1 } => x[0].f_transpose(*dim0, *dim1)?,
@@ -1058,6 +1289,13 @@ fn evaluate(
 
 // Symbolic lowering uses algebraic rules, never observations at a sample size.
 fn infer_specs(model: &Model) -> Result<BTreeMap<String, ValueSpec>> {
+    infer_program_specs(model.program(), &model.state)
+}
+
+fn infer_program_specs(
+    program: &Program,
+    state: &BTreeMap<String, Tensor>,
+) -> Result<BTreeMap<String, ValueSpec>> {
     fn axis(d: i64, rank: usize) -> Result<usize> {
         let d = if d < 0 { rank as i64 + d } else { d };
         if d < 0 || d >= rank as i64 {
@@ -1120,13 +1358,12 @@ fn infer_specs(model: &Model) -> Result<BTreeMap<String, ValueSpec>> {
             )),
         }
     }
-    let mut specs = model
-        .program()
+    let mut specs = program
         .inputs
         .iter()
         .map(|s| (s.name.clone(), s.clone()))
         .collect::<BTreeMap<_, _>>();
-    for (name, tensor) in &model.state {
+    for (name, tensor) in state {
         specs.insert(
             name.clone(),
             ValueSpec::new(
@@ -1136,7 +1373,15 @@ fn infer_specs(model: &Model) -> Result<BTreeMap<String, ValueSpec>> {
             ),
         );
     }
-    for node in &model.program().operations {
+    for node in &program.operations {
+        if let Operator::If { result, .. } = &node.operator {
+            // The chosen branch is checked against this contract during execution.
+            specs.insert(
+                node.name.clone(),
+                ValueSpec::new(&node.name, result.dtype, result.dimensions.clone()),
+            );
+            continue;
+        }
         let inputs = node.inputs.iter().map(|n| &specs[n]).collect::<Vec<_>>();
         let first = inputs
             .first()
@@ -1148,9 +1393,20 @@ fn infer_specs(model: &Model) -> Result<BTreeMap<String, ValueSpec>> {
             Operator::Identity | Operator::Relu | Operator::Sigmoid | Operator::Tanh => {
                 first.dimensions.clone()
             }
+            Operator::Softmax(dim) => {
+                if !matches!(first.dtype, DType::Float | DType::Double) {
+                    return Err(error("Softmax requires Float or Double input"));
+                }
+                axis(*dim, first.dimensions.len())?;
+                first.dimensions.clone()
+            }
             Operator::Add | Operator::Subtract | Operator::Multiply => {
                 broadcast(&first.dimensions, &inputs[1].dimensions)?
             }
+            Operator::Conv2d { .. }
+            | Operator::MaxPool2d { .. }
+            | Operator::BatchNorm2dEval { .. }
+            | Operator::GlobalAvgPool2d => spatial::dimensions(&node.operator, &inputs)?,
             Operator::Linear => {
                 let weight = &inputs[1].dimensions;
                 if first.dimensions.is_empty()
@@ -1288,11 +1544,7 @@ fn infer_specs(model: &Model) -> Result<BTreeMap<String, ValueSpec>> {
                 out[dim] = total;
                 out
             }
-            Operator::If { .. } => {
-                return Err(error(
-                    "conditional export requires an explicit supported control-flow format",
-                ));
-            }
+            Operator::If { .. } => unreachable!("handled before matching operand dtypes"),
         };
         specs.insert(
             node.name.clone(),

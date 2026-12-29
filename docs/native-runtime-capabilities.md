@@ -7,6 +7,76 @@ surrounding thread resumes its previous recording mode on return, error, or
 panic. Keep the low-level `no_grad_guard` on its creating thread and drop
 nested guards in reverse order. See the [runnable core examples](../crates/rusttorch-core/src/lib.rs).
 
+## Use the optional native runtime
+
+The source checkout provides additional operations behind the
+`native-runtime` feature. They need a C++20 compiler and matching LibTorch
+2.13.0 headers and libraries. The development environment selects the pinned
+PyTorch wheel. For standalone installations, set `LIBTORCH` to the distribution
+root. On Windows choose one of those two options explicitly. The default
+feature set is unchanged. The `doc-only` feature skips native compilation.
+
+```sh
+. scripts/dev-env.sh
+cargo test --locked -p rusttorch --features native-runtime --test native_training --test transforms -- --include-ignored
+```
+
+| Operation | Contract |
+|---|---|
+| `reproducibility::CpuRngState` | Capture the shared CPU generator, including cached Gaussian samples. Save it with [checkpoint progress](checkpoint-compatibility.md) and restore it after rebuilding the model. Pause concurrent random operations until training resumes. |
+| `reproducibility::CpuGenerator` | Draw Float32 CPU uniforms or normals from an independent generator. Use `clone()` to fork the current stream, `initial_seed()` to read its seed, `manual_seed(seed)` to restart it or `seed()` to obtain a new seed. Each draw reconstructs a private native generator from owned state. Save with `state_dict` and resume with `from_state` or `load_state_dict`. |
+| `autograd::forward_jvp` and `forward_jvp_many` | Evaluate a function of one or more dense real tensors once. The result contains each value and its directional derivative. Nested or concurrent levels return an error. |
+| `autograd::vmap` | Vectorize a pure tensor closure with shared and mapped inputs. Batch levels are thread-local. Each guard checks its nesting position before restoring dispatch, including on panic. |
+
+The [batching tests](../tests/transforms.rs) check nesting, shared weights,
+negative axes, gradients and recovery after an error. The pinned CPU reference
+rejects a shared output expanded directly at a trailing axis in the tested case.
+RustTorch expands the leading dimension first and moves it to the requested
+axis. The numerical comparison uses a leading axis for this shared output.
+The separate Rust regression checks the trailing-axis behavior.
+
+Both generator paths use versioned Rust snapshots specific to this CPU
+engine. They do not read Python byte tensors, capture accelerator streams or
+convert `TensorRng`'s ChaCha12 state. The [native adapter](../src/native/runtime.cpp)
+borrows numeric buffers for one call, catches native exceptions and never
+exports C++ tensor or generator ownership. The [Rust wrapper](../src/native/mod.rs)
+checks snapshots before restoring them and closes a dual level on success,
+error or panic. The [integration tests](../tests/native_training.rs) include
+direct value comparisons against the pinned Python implementation.
+
+## Use native callbacks, artifacts and devices
+
+| Task | Entry point | Boundary |
+|---|---|---|
+| Override a derivative | `autograd::custom_backward` | One floating input and a precomputed floating output. The callback receives the saved input and the upstream gradient. |
+| Transform an accumulated contribution | `autograd::register_hook` | Installing a hook is unsafe. Serialize hook changes and removal, including handle drop, with all backward passes through aliases. |
+| Register a dispatcher operation | `UnaryOperator::register` | A pure unary function with a copied result. Keep the registration alive through the last call or graph use. |
+| Inspect native operations | `profiling::profile_operators` | Bounded inclusive host durations for the calling thread. The observer is disabled between sessions. Device kernels can still be queued. |
+| Share data with another CPU runtime | `interop::DlPack` | Safe export makes a private copy. Unsafe shared export requires stable storage and synchronized access until the final alias dies. Import consumes the lease once. |
+| Run a compiled model | `deployment::AotiModel` | Only trusted, compatible native packages with the exact single Float32 CPU input signature. A wrong signature can cause memory errors. Portable PT2 has its own reader. |
+| Coordinate local processes | `distributed::FileStore` | A fresh private path, shared locking filesystem and trusted peers. The timeout covers missing keys. The store provides no collective transport. |
+| Replay accelerator randomness | `accelerator::RngState` | In-process snapshots on one physical CUDA or MPS device. Coordinate other RNG users. |
+| Order device work | `accelerator::Stream` and `Event` | Synchronize cross-stream access and retain allocations through completion, including errors. Stream switching is unsafe. |
+| Read GPU allocator counters | `accelerator::memory_stats` | CUDA current and peak allocated and reserved bytes. |
+
+Run these checks in the pinned environment. The second command compiles a
+local model with Python, runs it in Rust, and exchanges binary messages with
+Python's c10d store. Use the [hardware commands](backend-parity.md#require-a-device)
+to test the positive accelerator paths.
+
+```sh
+cargo test --locked --features native-runtime --test callbacks --test native_runtime --test native_interop
+cargo test --locked --features native-runtime --test native_interop -- --ignored
+```
+
+[Callback tests](../tests/callbacks.rs) cover failure, removal and repeated
+registration. [Interop tests](../tests/native_interop.rs) check wrong shapes,
+dtypes, timeouts, DLPack storage lifetime and reuse of compiled outputs after
+the loader drops. [Profiler tests](../tests/native_runtime.rs) cover bounded
+capacity, thread isolation and recovery after errors and unwinding. Native
+tensor transfers use the exact torch-sys 0.26 pointer convention. AOTI
+opaque handles are never cast to tensor pointers.
+
 ## Results on the shipping runtime
 
 The feasibility tests ran on macOS 27.0.1 arm64 with CPython 3.14.7, the
@@ -21,11 +91,11 @@ are development probes.
 | Scoped gradients | A nested `no_grad` unwound, an independent thread continued recording, and training recorded again afterward. `with_grad` inside inference gave the same input gradient as the pinned reference and restored inference mode. | Available through the core crate and facade. [Rust regression](../crates/rusttorch-core/tests/public_api.rs) and [reference case](../tests/python_reference/differentiation.py). |
 | Tensor ownership | A transposed CPU tensor survived dropping the original owner. Mutation was visible through its alias. | Use existing `Tensor` views and `shallow_clone`. |
 | Device and scalar representation | LibTorch created a meta tensor and read UInt16 values on CPU. A separate executable used only the AOTI C shim to create a UInt16 meta tensor, duplicate the handle, destroy the first handle and read the correct metadata. The XPU identifier parsed and allocation raised a native error on this XPU-less build. | The current `tch::Device` and `Kind` lack the corresponding variants. Extend their checked conversions before exposing these values on ordinary Rust tensors. |
-| Native generator | A private CPU generator drew samples, saved its state after advancement, drew twice more, and reproduced the first subsequent draw exactly after restoration. | A pinned C++ or upstream binding is needed for generator ownership and get/set state. RustTorch's existing `TensorRng` uses ChaCha12. |
-| Forward AD | One native dual level propagated a tangent through a square on a noncontiguous input. After exception unwinding, opening a new level found no tangent on the retained output. | `tch` wraps make/unpack operations. Public dual-level entry/exit and safe lifecycle management remain open. |
-| Custom backward | A C++ autograd function rounded its forward value and returned the incoming seed in backward. A throwing gradient hook propagated an exception. Removing the hook allowed a new differentiation to succeed. | Rust callback registration, panic translation, ownership across engine threads and cancellation still need a reviewed interface. |
+| Native generator | A private CPU generator reproduced draws after restoration. | `native-runtime` now supports owned CPU state and shared CPU capture and restore. |
+| Forward AD | A dual level propagated a tangent through a square on a noncontiguous input and cleared it during unwinding. | `forward_jvp` scopes entry and exit around the existing `tch` make and unpack operations. |
+| Custom backward | A C++ autograd function rounded its forward value and returned the incoming seed in backward. A throwing gradient hook propagated an exception. Removing the hook allowed a new differentiation to succeed. | Rust single-input callbacks and removable hooks now have CPU tests. Cancellation and arbitrary function contexts remain open. |
 | MPS stream | A native stream guard ran and synchronized a real tensor reduction. It restored stream 0 after unwinding. Requesting a new stream also returned ID 0 on this build. | Switching between distinct accelerator streams needs a device and backend with independent streams. |
-| Compiled model | AOTInductor compiled an exported Float32 square function for input shape `[3]`. A standalone C++ process opened the resulting package with `AOTIModelPackageLoader` and matched eager output on `[-3, 2, 0]`. | A production loader needs an explicit trusted-code boundary and ownership of the runner for the lifetime of each call. Existing RustTorch graph imports have their own [documented scope](deployment.md). |
+| Compiled model | AOTInductor compiled an exported Float32 square function for input shape `[3]`. A standalone C++ process opened the resulting package with `AOTIModelPackageLoader` and matched eager output on `[-3, 2, 0]`. | The optional AotiModel wrapper owns the runner, validates input metadata and copies its result. Existing RustTorch graph imports have their own [documented scope](deployment.md). |
 | Native process group | Two native executables opened a file store and Gloo group on loopback. Both waited for sum all-reduce and read 3 from rank inputs 1 and 2. | The wheel exports the symbols but omits transitive Gloo headers. Compilation succeeded with the matching upstream Gloo checkout. A second collective failed after peer exit and a fresh pair successfully summed again. Production abort, shutdown and platform packaging remain open. |
 
 ## Reproduce the probes
@@ -95,8 +165,9 @@ and [Gloo source and license](https://github.com/pytorch/gloo/tree/bcd1672ee0753
 
 ## Production binding packets for review
 
-Each packet can be reviewed independently. The contracts below describe the
-first user-visible operation and the test that must pass before exposing it.
+These are the original review criteria. The optional W2 and W4 implementations
+above use a pinned adapter while the upstream extension remains a possible
+follow-up. W10 has a fixed-signature CPU loader. W11 has native file rendezvous. General packages and native collectives remain open.
 
 | Packet | First contract and implementation route | Acceptance before documenting support |
 |---|---|---|

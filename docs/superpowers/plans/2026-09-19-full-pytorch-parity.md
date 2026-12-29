@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Shipping baseline: RustTorch 0.4.0, PyTorch 2.13.0, `tch` 0.26.0; proposed target: PyTorch 2.14.0 at `2b3ec34829036a65cd9d1398ea72a0167dc37470`.
+- The original audit used RustTorch 0.4.0. The 0.5.0 release retains PyTorch 2.13.0 and `tch` 0.26.0. The proposed upgrade to PyTorch 2.14.0 at `2b3ec34829036a65cd9d1398ea72a0167dc37470` remains blocked.
 - Preserve the existing Rust 1.88 floor unless a reviewed dependency change requires an explicit migration.
 - Use LibTorch kernels and existing RustTorch/tch capabilities before adding dependencies or implementing replacements.
 - Native Rust and Python interoperability support must be reported separately.
@@ -42,6 +42,52 @@ The eight earlier milestones document the releases through 0.4.0. Tracking issue
 - W1 C produced a [migration decision](../../pytorch-2.14-migration.md). The available wheels identify a different source commit from the release tag. RustTorch continues shipping the 2.13 reference.
 - Task D has measured native results for CPU generator state, forward AD, callback execution, a compiled package and Gloo. The [native report and four follow-on packets](../../native-runtime-capabilities.md) identify the next production ownership, lifetime and platform tests. Rust exposes scoped gradient recording with unwind restoration.
 - W5's first independent layer uses the traced RMS normalization operator for token features. [Issue #28](https://github.com/newpoluton-alt/RustTorch/issues/28) defines its use cases, exact public surface and tests. W2–W14 retain their remaining family and certification gates.
+
+### Unreleased implementation and open checks
+
+The work below extends the 0.5.0 release in the source checkout. Each row
+records a specific implementation and a way to exercise it. The original
+work-package checklists and G0–G4 requirements below still apply. Use the
+[current gap report](../../api-census.md#find-a-binding-and-run-its-behavior-cases)
+for live counts. Task A records a historical audit.
+
+| Work | Source and executable checks | Limits and next decision |
+|---|---|---|
+| W1, W14 behavior evidence | [Paired Float32 cases](../../../tests/behavior_training.rs) cover tensor indexing, gradient scopes, layers, losses, distributions and selected errors. The [runner](../../../scripts/pytorch_behavior.py) accepts repeated `--case` selectors and can require a device. | The [training observations](../../../compat/results/training-macos-arm64-cpu.json) apply to CPU. Review each accelerator result separately and preserve earlier measurements for unchanged cases. |
+| W2 native RNG | The optional [native runtime](../../../src/native/mod.rs) keeps private CPU generator state in Rust and captures the shared CPU generator including cached Gaussian values. [Native training tests](../../../tests/native_training.rs) exercise invalid state, replay after dropping the original generator and continuation of dropout training. | Private draws currently cover Float32 uniform and normal samples. Pause other users of the shared stream during restoration. Accelerator features still need live hardware checks. |
+| W3 pointwise operations | [Paired strided CPU cases](../../../tests/pointwise.rs) compare 113 functional operations and 79 tensor methods or properties. | Cover additional overloads, boundary values, devices, dtypes and memory layouts. |
+| W4 transforms | [Jacobian and Hessian blocks, products and native batching](../../../tests/transforms.rs) have CPU comparisons. | The batching path uses the legacy dispatch mode. It supports deterministic flat tensor lists. General transform composition, random policies and multi-input custom functions remain open. |
+| W4 native forward AD | [`forward_jvp`](../../../src/autograd.rs) scopes a single native level. The native tests exercise noncontiguous inputs, disconnected outputs, retained tensors, invalid tangents and unwind recovery. | The `forward_jvp_many` and `vjp_many` paths support multiple dense real inputs and outputs. A CPU test compares forward-over-reverse with reverse-over-forward. Nested and concurrent levels are rejected. See the independent callback and replay checks below. |
+| W5 recurrent cells | [RNN, LSTM and GRU cells](../../sequence-models.md#update-a-recurrent-cell-one-observation-at-a-time) expose parameter names and optional initial state. [Sequence tests](../../../tests/nn_sequence.rs) compare outputs, state and gradients with the pinned reference. | Separate key and value widths now have CPU attention comparisons. [Packed sequence tests](../../../tests/packed_sequence.rs) also cover RNN, LSTM and GRU. Nested recurrent inputs and module traversal remain open. The single-step API does not provide sequence packing. |
+| W6 schedules | [Scheduler tests](../../../tests/extra_schedulers.rs) compare group rates and actual parameter updates for constant, linear, polynomial and cosine restarts, including exact resume. | Momentum cycling, arbitrary composition, other optimizers and broader AMP policies remain open. |
+| W7 scalar distributions | [Continuous fixtures](../../../tests/continuous.rs) compare draws, moments, CDF, inverse CDF, scores and gradients. | Event distributions, transform and constraint registries and general KL dispatch remain open. |
+| W8 stream batching | [Worker-local stream tests](../../../crates/rusttorch-data/tests/stream_workers.rs) compare uneven shard tails with a [PyTorch iterable dataset](../../../crates/rusttorch-data/tests/stream_batching.py). Global batching stays the default. | Worker-local batches require ordered delivery and exclude byte budgets and exact stream checkpointing. Persistent worker processes and general IPC remain open. |
+| W9 training archives | The [checkpoint tests](../../../tests/training_checkpoint.rs) exercise legacy JSON and version-two binary optimizer moments, size limits, malformed archives and exact next updates. The [migration guide](../../checkpoint-compatibility.md#read-older-checkpoints-and-choose-size-limits) explains how to preserve old readers. | The optimizer schema remains RustTorch-specific. Python optimizer conversion, per-device RNG interchange and distributed checkpoint formats need separate mappings. |
+| W10 image deployment | [Deployment tests](../../../tests/deployment.rs) compare CPU convolution, max pooling, frozen batch normalization, global average pooling, softmax, input gradients, PT2 parameter gradients and ONNX reference outputs. The [CNN example](../../../examples/cnn.rs) joins training, restart and artifact execution. | NCHW Float and Double, fixed channels and spatial sizes, symmetric padding and floor-mode values only. Compiled-package loading and function capture have separate checks below. Other producer versions remain open. |
+| W12 derivative checking | [First and second derivative tests](../../../tests/derivative_checks.rs) exercise coupled inputs, explicit output seeds and deliberate wrong gradients. | The current bounded central differences use finite dense CPU Float64 tensors. |
+| W12 benchmark | The [CPU comparison](../../framework-tools.md#compare-the-same-cpu-model-across-three-apis) uses shared inputs and weights and checks initial and final predictions and final parameters before reporting raw timings and variance. | One small in-memory model measures CPU host time. Add independent evidence for accelerators, kernel tracing and memory profiling. |
+| W2, W4 native callbacks | [Dispatcher, custom backward and gradient hook tests](../../../tests/callbacks.rs) cover failure, removal and reuse. | Extend single-tensor signatures and verify cross-thread lifecycle on more hosts. |
+| W3 layouts | [20 paired cases](../../../tests/behavior_layouts.rs) cover compressed and COO sparse tensors, strided nested tensors, complex views and quantization. | Test additional layouts and qualify each applicable device. |
+| W4, W5 recomputation and layers | [Deterministic replay](../../../tests/activation_checkpoint.rs) and [activation gradients](../../../tests/activation_layers.rs) match CPU fixtures. | Automatic and stochastic replay, lazy modules and parametrizations remain open. |
+| W6, W7 training and probability | [RAdam and Rprop](../../../tests/adaptive_optim.rs) and [transforms, constraints and KL](../../../tests/probability.rs) have pinned numerical checks. | Extend to fused steps, general transforms and more family pairs. |
+| W8 worker isolation | [Process tensor batches](../../../crates/rusttorch-data/tests/process_dataset.rs) test subprocess deadlines, IPC, ordering, cancellation and cleanup. | Each invocation launches a trusted direct child, with no persistent pool or sandbox. |
+| W9, W10, W11 native interop | [CPU DLPack, AOTInductor and native c10d FileStore](../../../tests/native_interop.rs) cover lease lifetime, model guards and cross-process Python exchange. [Capture tests](../../../tests/capture.rs) compare TorchScript replay. | General graph compilation, GPU sharing, native Gloo and NCCL collectives and complete distributed APIs remain open. |
+| W12 operator profiling | [Host dispatch traces](../../../tests/native_runtime.rs) cover thread isolation, truncation and cleanup. | Accelerator memory, event and RNG paths need live runs. GPU kernel timing is outside this scope. |
+| W13 domain transforms | [Vision](../../../crates/rusttorch-vision/tests/transforms.rs) and [audio](../../../crates/rusttorch-audio/tests/pipelines.rs) cover geometry, normalization, filtering and temporal differences. | Domain library and quantized model parity remain open. |
+| W14 platform qualification | The [manual hardware workflow](../../../.github/workflows/hardware.yml) calls the [required-device checks](../../backend-parity.md#require-a-device) on prepared self-hosted runners. The [main CI workflow](../../../.github/workflows/ci.yml) includes native CPU tests. | A workflow definition alone supplies no passing device result. Collect and review reports, finish release checks and publish only after approval. |
+
+Run these focused checks in the configured checkout alongside the full
+verification commands below. The native feature requires matching LibTorch
+headers and a compatible C++ toolchain.
+
+```sh
+. scripts/dev-env.sh
+cargo test --locked -p rusttorch --features native-runtime --test native_training --test transforms -- --include-ignored
+cargo test --locked -p rusttorch --test deployment -- --include-ignored
+cargo test --locked -p rusttorch-data --test stream_workers -- --include-ignored
+cargo run --locked --example cnn
+python scripts/benchmark-mlp.py
+```
 
 ## Delivery order and dependencies
 
@@ -405,7 +451,7 @@ existing worker/checkpoint tests and crate README; new process implementation
 only after protocol review. **Depends on:** W2/W9 for native RNG and IPC.
 **Produces:** Explicit native-thread and compatible-process execution contracts.
 
-- [ ] Add a differential case with two uneven iterable worker shards: verify
+- [x] Add a differential case with two uneven iterable worker shards: verify
   worker-local incomplete-tail handling against upstream and retain the current
   global batching behavior as an explicitly named native option.
 - [ ] Implement spawn-safe process task/IPC registration with bounded messages,

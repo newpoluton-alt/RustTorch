@@ -559,14 +559,36 @@ pub(super) fn load(path: &Path) -> Result<Model> {
         operations,
         output_tree: parse_tree(string(&call["signature"]["out_spec"])?, &outputs)?,
     };
-    Model::from_artifact(
+    let model = Model::from_artifact(
         Artifact {
             program,
             storages,
             state: states,
         },
         Device::Cpu,
-    )
+    )?;
+    let mut images = model
+        .program()
+        .operations
+        .iter()
+        .filter(|n| n.operator.requires_shape_validation())
+        .peekable();
+    if images.peek().is_some() {
+        let inferred = infer_specs(&model)?;
+        for node in images {
+            let declared = input_spec(
+                &node.name,
+                &graph["tensor_values"][&node.name],
+                &ep["range_constraints"],
+            )?;
+            if declared != inferred[&node.name] {
+                return Err(error(
+                    "PT2 image metadata disagrees with operator shape or dtype",
+                ));
+            }
+        }
+    }
+    Ok(model)
 }
 
 fn parse_operator(
@@ -587,8 +609,37 @@ fn parse_operator(
     }
     fn int(args: &mut BTreeMap<&str, &Value>, key: &str, default: Option<i64>) -> Result<i64> {
         match args.remove(key) {
-            Some(v) => integer(&v["as_int"]),
+            Some(v) => fixed(v),
             None => default.ok_or_else(|| error(format!("missing PT2 argument {key}"))),
+        }
+    }
+    fn float(args: &mut BTreeMap<&str, &Value>, key: &str) -> Result<f64> {
+        let value = args
+            .remove(key)
+            .ok_or_else(|| error(format!("missing PT2 argument {key}")))?;
+        if object(value)?.len() != 1 {
+            return Err(error("invalid PT2 float argument union"));
+        }
+        value["as_float"]
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| error(format!("expected finite PT2 float {key}")))
+    }
+    fn pair(
+        args: &mut BTreeMap<&str, &Value>,
+        key: &str,
+        default: Option<[i64; 2]>,
+    ) -> Result<[i64; 2]> {
+        let Some(v) = args.remove(key) else {
+            return default.ok_or_else(|| error(format!("missing PT2 argument {key}")));
+        };
+        if object(v)?.len() != 1 {
+            return Err(error("invalid PT2 image argument union"));
+        }
+        match array(&v["as_ints"])?.as_slice() {
+            [h, w] => Ok([integer(h)?, integer(w)?]),
+            [n] => Ok([integer(n)?; 2]),
+            _ => Err(error(format!("PT2 {key} requires one or two integers"))),
         }
     }
     let unary = match target {
@@ -602,6 +653,42 @@ fn parse_operator(
         return Ok((op, vec![tensor(args, "self", map)?]));
     }
     match target {
+        "torch.ops.aten.batch_norm.default" => {
+            if args.remove("training") != Some(&json!({"as_bool":false})) {
+                return Err(error("PT2 batch_norm requires evaluation mode"));
+            }
+            // Momentum only affects training, and backend selection is local.
+            float(args, "momentum")?;
+            let cudnn = args
+                .remove("cudnn_enabled")
+                .ok_or_else(|| error("missing PT2 cudnn_enabled"))?;
+            if object(cudnn)?.len() != 1 || !cudnn["as_bool"].is_boolean() {
+                return Err(error("invalid PT2 cudnn_enabled"));
+            }
+            let eps = float(args, "eps")?;
+            let operands = ["input", "weight", "bias", "running_mean", "running_var"]
+                .into_iter()
+                .map(|name| tensor(args, name, map))
+                .collect::<Result<_>>()?;
+            Ok((Operator::BatchNorm2dEval { eps }, operands))
+        }
+        "torch.ops.aten.adaptive_avg_pool2d.default" => {
+            if args.remove("output_size") != Some(&json!({"as_ints":[1,1]})) {
+                return Err(error("PT2 adaptive_avg_pool2d requires output size [1, 1]"));
+            }
+            Ok((Operator::GlobalAvgPool2d, vec![tensor(args, "self", map)?]))
+        }
+        "torch.ops.aten.softmax.int" => {
+            if let Some(dtype) = args.remove("dtype")
+                && *dtype != json!({"as_none":true})
+            {
+                return Err(error("PT2 softmax dtype overrides are unsupported"));
+            }
+            Ok((
+                Operator::Softmax(int(args, "dim", None)?),
+                vec![tensor(args, "self", map)?],
+            ))
+        }
         "torch.ops.aten.add.Tensor"
         | "torch.ops.aten.sub.Tensor"
         | "torch.ops.aten.mul.Tensor"
@@ -636,14 +723,48 @@ fn parse_operator(
                 vec![a, b],
             ))
         }
-        "torch.ops.aten.linear.default" => {
+        "torch.ops.aten.linear.default" | "torch.ops.aten.conv2d.default" => {
             let mut x = vec![tensor(args, "input", map)?, tensor(args, "weight", map)?];
             if let Some(bias) = args.remove("bias")
                 && bias != &json!({"as_none":true})
             {
                 x.push(map(tensor_name(bias)?));
             }
-            Ok((Operator::Linear, x))
+            let op = if target == "torch.ops.aten.conv2d.default" {
+                Operator::Conv2d {
+                    stride: pair(args, "stride", Some([1; 2]))?,
+                    padding: pair(args, "padding", Some([0; 2]))?,
+                    dilation: pair(args, "dilation", Some([1; 2]))?,
+                    groups: int(args, "groups", Some(1))?,
+                }
+            } else {
+                Operator::Linear
+            };
+            Ok((op, x))
+        }
+        "torch.ops.aten.max_pool2d.default" => {
+            let x = tensor(args, "self", map)?;
+            let kernel_size = pair(args, "kernel_size", None)?;
+            if args
+                .get("stride")
+                .is_some_and(|v| **v == json!({"as_ints": []}))
+            {
+                args.remove("stride");
+            }
+            if let Some(ceil) = args.remove("ceil_mode")
+                && *ceil != json!({"as_bool":false})
+            {
+                return Err(error("PT2 max_pool2d requires floor rounding"));
+            }
+            Ok((
+                Operator::MaxPool2d {
+                    kernel_size,
+                    stride: pair(args, "stride", Some(kernel_size))?,
+                    padding: pair(args, "padding", Some([0; 2]))?,
+                    dilation: pair(args, "dilation", Some([1; 2]))?,
+                },
+                vec![x],
+            ))
         }
         "torch.ops.aten.reshape.default" | "torch.ops.aten.view.default" => {
             let x = tensor(args, "self", map)?;
@@ -837,6 +958,29 @@ pub(super) fn save(model: &Model, path: &Path) -> Result<()> {
             .collect::<Vec<_>>();
         let mut args = Vec::new();
         let target = match &node.operator {
+            Operator::Softmax(dim) => {
+                args.push(named_arg("self", tensor_arg(&n[0])));
+                args.push(named_arg("dim", json!({"as_int":dim})));
+                "softmax.int"
+            }
+            Operator::GlobalAvgPool2d => {
+                args.push(named_arg("self", tensor_arg(&n[0])));
+                args.push(named_arg("output_size", json!({"as_ints":[1,1]})));
+                "adaptive_avg_pool2d.default"
+            }
+            Operator::BatchNorm2dEval { eps } => {
+                for (key, name) in ["input", "weight", "bias", "running_mean", "running_var"]
+                    .iter()
+                    .zip(&n)
+                {
+                    args.push(named_arg(key, tensor_arg(name)));
+                }
+                args.push(named_arg("training", json!({"as_bool":false})));
+                args.push(named_arg("momentum", json!({"as_float":0.0})));
+                args.push(named_arg("eps", json!({"as_float":eps})));
+                args.push(named_arg("cudnn_enabled", json!({"as_bool":false})));
+                "batch_norm.default"
+            }
             Operator::Identity | Operator::Relu | Operator::Sigmoid | Operator::Tanh => {
                 args.push(named_arg("self", tensor_arg(&n[0])));
                 match node.operator {
@@ -861,6 +1005,37 @@ pub(super) fn save(model: &Model, path: &Path) -> Result<()> {
                     args.push(named_arg(key, tensor_arg(name)));
                 }
                 "linear.default"
+            }
+            Operator::Conv2d {
+                stride,
+                padding,
+                dilation,
+                groups,
+            } => {
+                args.push(named_arg("input", tensor_arg(&n[0])));
+                args.push(named_arg("weight", tensor_arg(&n[1])));
+                let bias = n
+                    .get(2)
+                    .map_or_else(|| json!({"as_none":true}), |b| tensor_arg(b));
+                args.push(named_arg("bias", bias));
+                args.push(named_arg("stride", json!({"as_ints":stride})));
+                args.push(named_arg("padding", json!({"as_ints":padding})));
+                args.push(named_arg("dilation", json!({"as_ints":dilation})));
+                args.push(named_arg("groups", json!({"as_int":groups})));
+                "conv2d.default"
+            }
+            Operator::MaxPool2d {
+                kernel_size,
+                stride,
+                padding,
+                dilation,
+            } => {
+                args.push(named_arg("self", tensor_arg(&n[0])));
+                args.push(named_arg("kernel_size", json!({"as_ints":kernel_size})));
+                args.push(named_arg("stride", json!({"as_ints":stride})));
+                args.push(named_arg("padding", json!({"as_ints":padding})));
+                args.push(named_arg("dilation", json!({"as_ints":dilation})));
+                "max_pool2d.default"
             }
             Operator::Reshape(shape) => {
                 args.push(named_arg("self", tensor_arg(&n[0])));

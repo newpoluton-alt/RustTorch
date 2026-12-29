@@ -1,0 +1,42 @@
+name: Accelerator qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: Required physical accelerator
+        required: true
+        type: choice
+        options:
+          - cuda
+          - mps
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    # Maintainer dispatch only. Never run fork/PR code on these machines.
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, "${{ inputs.device == 'cuda' && 'rusttorch-cuda' || 'rusttorch-mps' }}"]
+    timeout-minutes: 60
+    env:
+      DEVICE: ${{ inputs.device }}
+    steps:
+      - name: Check out reviewed main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate inventory and exercise required device
+        shell: bash
+        run: |
+          python scripts/check-compatibility.py --check
+          scripts/qualify-backend.sh "$DEVICE"
+
+      - name: Save per-device numerical observations
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rusttorch-${{ inputs.device }}-${{ github.sha }}
+          path: target/qualification-${{ inputs.device }}.*/behavior.json
+          if-no-files-found: error

@@ -85,10 +85,12 @@ def validate_case(root, case, ids, mapping, commit, validate_evidence):
         return ["behavior case must be a table"]
     case_id = case.get("id")
     missing = CASE_FIELDS - case.keys()
-    unknown = case.keys() - CASE_FIELDS - {"upstream_restrictions"}
+    unknown = case.keys() - CASE_FIELDS - {"upstream_restrictions", "grouped"}
     if missing or unknown:
         return [f"{case_id}: missing fields {sorted(missing)}, unknown fields {sorted(unknown)}"]
     errors = []
+    if "grouped" in case and type(case["grouped"]) is not bool:
+        errors.append(f"{case_id}: grouped must be a boolean")
     for field in CASE_FIELDS - {"devices", "tolerance", "observe", "implementation_sources"}:
         if not nonempty(case[field]):
             errors.append(f"{case_id}: {field} requires a nonempty string")
@@ -252,30 +254,125 @@ def validate_behavior(root, document, inventory, mapping, validate_evidence):
     return errors
 
 
-def execute_cell(root, case, device, directory):
+class ProbeFailure(RuntimeError):
+    """A running probe failed on one or more operators in its request."""
+
+
+def check_group_ids(requests, results, label):
+    if not isinstance(results, dict) or results.keys() != requests.keys():
+        raise ValueError(f"{label} grouped results do not match requested case IDs")
+
+
+def execute_pair(root, case, device, directory, requests=None):
     path, name = case["reference_test"].split("::")
     spec = importlib.util.spec_from_file_location("reference_probe", local_file(root, path))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    reference = getattr(module, name)(device)
+    test = getattr(module, name)
+    if requests is None:
+        reference = test(device)
+    else:
+        try:
+            reference = test(device, requests.copy())
+        except (RuntimeError, ValueError, AssertionError, LookupError, AttributeError, TypeError) as error:
+            raise ProbeFailure(str(error) or type(error).__name__) from error
+        check_group_ids(requests, reference, "Python")
 
     path, name = case["rust_test"].split("::")
     local_file(root, path)
     binary = Path(path).stem
     output = directory / "rust.json"
     env = {**os.environ, "RUSTTORCH_BEHAVIOR_DEVICE": device, "RUSTTORCH_BEHAVIOR_OUTPUT": str(output)}
-    subprocess.run(["cargo", "test", "--locked", "-p", "rusttorch", "--test", binary,
-                    "--", "--exact", name], cwd=root, env=env, check=True)
+    env.pop("RUSTTORCH_BEHAVIOR_CASES", None)
+    if requests is not None:
+        env["RUSTTORCH_BEHAVIOR_CASES"] = json.dumps(list(requests))
+    command = ["cargo", "test", "--locked", "-p", "rusttorch", "--test", binary, "--", "--exact", name]
+    if requests is None:
+        subprocess.run(command, cwd=root, env=env, check=True)
+    else:
+        # Cargo can return 101 both for build failures and a failing test.
+        # Only subdivide if libtest actually started our exact test.
+        process = subprocess.run(command, cwd=root, env=env, stdout=subprocess.PIPE,
+                                 text=True, errors="replace")
+        print(process.stdout, end="", flush=True)
+        if process.returncode and re.search(r"^running 1 test\b", process.stdout, re.MULTILINE):
+            raise ProbeFailure(f"Rust test {binary}::{name} failed with status {process.returncode}")
+        process.check_returncode()
     rust = json.loads(output.read_text(encoding="utf-8"))
-    return {"outcome": "executed", "rust": rust, "reference": reference}
+    return rust, reference
 
 
-def run(root, output):
+def paired_results(requests, rust, reference):
+    """Keep one observation per ID even when many cases share a process."""
+    for label, results in (("Rust", rust), ("Python", reference)):
+        check_group_ids(requests, results, label)
+    return {key: {"outcome": "executed", "rust": rust[key], "reference": reference[key]}
+            for key in requests}
+
+
+def execute_group(root, case, device, directory, requests):
+    """Isolate failing operators without retrying build errors or malformed receipts."""
+    try:
+        with tempfile.TemporaryDirectory(dir=directory) as attempt:
+            results = execute_pair(root, case, device, Path(attempt), requests)
+    except ProbeFailure as error:
+        if len(requests) == 1:
+            return {next(iter(requests)): {"outcome": "error", "reason": str(error)}}
+        pairs = list(requests.items())
+        middle = len(pairs) // 2
+        left = execute_group(root, case, device, directory, dict(pairs[:middle]))
+        right = execute_group(root, case, device, directory, dict(pairs[middle:]))
+        return left | right
+    return paired_results(requests, *results)
+
+
+def execute_cell(root, case, device, directory, cases, cache):
+    if not case.get("grouped"):
+        rust, reference = execute_pair(root, case, device, directory)
+        return {"outcome": "executed", "rust": rust, "reference": reference}
+    key = case["rust_test"], case["reference_test"], device
+    if key not in cache:
+        requests = {c["id"]: c["inventory_id"] for c in cases if c.get("grouped")
+                    and (c["rust_test"], c["reference_test"]) == key[:2]
+                    and c["devices"][device] != "upstream_inapplicable"}
+        try:
+            cache[key] = execute_group(root, case, device, directory, requests)
+        except (OSError, ValueError, RuntimeError, AssertionError, subprocess.CalledProcessError) as error:
+            cache[key] = {case_id: {"outcome": "error", "reason": str(error) or type(error).__name__}
+                          for case_id in requests}
+    return cache[key][case["id"]]
+
+
+def select_cases(cases, requested):
+    """Keep the full matrix by default, or select exact IDs in manifest order."""
+    if requested is None:
+        return cases
+    names = set(requested)
+    if not names or len(names) != len(requested):
+        raise ValueError("specify each requested case exactly once")
+    unknown = names.difference(case["id"] for case in cases)
+    if unknown:
+        raise ValueError(f"unknown behavior case(s): {', '.join(sorted(unknown))}")
+    return [case for case in cases if case["id"] in names]
+
+
+def require_device(cases, hardware, device):
+    """A missing device or a vacuous selection cannot certify an accelerator."""
+    if device is None:
+        return
+    if device not in DEVICES or not hardware.get(device):
+        raise ValueError(f"{device} unavailable on the pinned runtime")
+    if not any(case["devices"][device] != "upstream_inapplicable" for case in cases):
+        raise ValueError(f"no applicable behavior cases for {device}")
+
+
+def run(root, output, requested=None, required_device=None):
+    document = tomllib.loads((root / "compat/pytorch_behavior.toml").read_text(encoding="utf-8"))
+    cases = select_cases(document["case"], requested)
     # Disable opt-in MPS CPU fallback before importing torch or starting LibTorch.
     os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "0"
     import torch
 
-    document = tomllib.loads((root / "compat/pytorch_behavior.toml").read_text(encoding="utf-8"))
     pinned = tomllib.loads((root / "compat/pytorch_reference.toml").read_text(encoding="utf-8"))
     if (torch.__version__.split("+")[0] != pinned["pytorch_version"]
             or torch.version.git_version != pinned["pytorch_commit"]
@@ -286,6 +383,7 @@ def run(root, output):
         hardware["mps"] = torch.backends.mps.get_name()
     if torch.cuda.is_available() and torch.version.cuda:
         hardware["cuda"] = torch.cuda.get_device_name(0)
+    require_device(cases, hardware, required_device)
     environment = {
         "platform": platform.platform(),
         "python": platform.python_version(),
@@ -300,7 +398,8 @@ def run(root, output):
     }
     report = {"format_version": 1, "environment": environment, "fingerprints": {}, "cases": {}}
     failures = 0
-    for case in document["case"]:
+    grouped = {}
+    for case in cases:
         case_id = case["id"]
         report["fingerprints"][case_id] = fingerprint(root, case)
         cells = report["cases"][case_id] = {}
@@ -313,8 +412,8 @@ def run(root, output):
                 continue
             try:
                 with tempfile.TemporaryDirectory() as temporary:
-                    cell = execute_cell(root, case, device, Path(temporary))
-                passed = compare_observations(case, device, cell["rust"], cell["reference"])
+                    cell = execute_cell(root, case, device, Path(temporary), cases, grouped)
+                passed = recorded_status(case, device, cell) == "pass"
             except (OSError, ValueError, RuntimeError, AssertionError, subprocess.CalledProcessError) as error:
                 cell = {"outcome": "error", "reason": str(error) or type(error).__name__}
                 passed = False
@@ -330,7 +429,13 @@ def run(root, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run", required=True, action="store_true", help="execute every locally available case")
+    parser.add_argument("--run", required=True, action="store_true", help="execute paired cases on available devices")
+    parser.add_argument("--require-device", choices=sorted(DEVICES),
+                        help="fail if this device cannot execute an applicable case")
+    parser.add_argument("--case", action="append", metavar="ID", help="select an exact case ID (repeatable, defaults to all cases)")
     parser.add_argument("--output", type=Path, default=ROOT / "target/pytorch-behavior.json")
     arguments = parser.parse_args()
-    sys.exit(run(ROOT, arguments.output))
+    try:
+        sys.exit(run(ROOT, arguments.output, arguments.case, arguments.require_device))
+    except ValueError as error:
+        parser.error(str(error))

@@ -9,9 +9,11 @@ use rusttorch::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     convert::Infallible,
     fs,
-    path::PathBuf,
+    io::{Read, Write},
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -64,6 +66,227 @@ fn model() -> Result<(Sequential, Optimizer)> {
         .build(model.var_store())?;
     Ok((model, optimizer))
 }
+
+type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn read_members(path: &Path) -> TestResult<BTreeMap<String, Vec<u8>>> {
+    let mut archive = zip::ZipArchive::new(fs::File::open(path)?)?;
+    let mut members = BTreeMap::new();
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes)?;
+        assert!(members.insert(entry.name().to_owned(), bytes).is_none());
+    }
+    Ok(members)
+}
+
+fn write_members(path: &Path, members: &BTreeMap<String, Vec<u8>>) -> TestResult {
+    let mut output = zip::ZipWriter::new(fs::File::create(path)?);
+    for (name, bytes) in members {
+        output.start_file(
+            name,
+            zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored),
+        )?;
+        output.write_all(bytes)?;
+    }
+    output.finish()?;
+    Ok(())
+}
+
+#[test]
+fn binary_moments_reduce_archive_size_and_resume_v1_and_v2_exactly() -> TestResult {
+    let directory = Directory::new();
+    let path = directory.0.join("v2.rtckpt");
+    let legacy = directory.0.join("v1.rtckpt");
+    let build = || -> Result<_> {
+        let model = Sequential::builder()
+            .linear(64, 64)
+            .build(DeviceSpec::Cpu)?;
+        let optimizer = AdamW::builder().amsgrad(true).build(model.var_store())?;
+        Ok((model, optimizer))
+    };
+    let (original, mut optimizer) = build()?;
+    for mut parameter in optimizer.trainable_variables() {
+        let _ = rusttorch::no_grad(|| parameter.f_fill_(0.25))?;
+    }
+    let input = Tensor::from_slice(&[0.5_f32; 128]).reshape([2, 64]);
+    let step = |model: &Sequential, optimizer: &mut Optimizer| -> Result<()> {
+        optimizer.backward_step(&model.forward(&input)?.f_square()?.f_mean(input.kind())?)
+    };
+    step(&original, &mut optimizer)?;
+    let limits = CheckpointLimits {
+        json_bytes: 1024,
+        ..CheckpointLimits::default()
+    };
+    checkpoint::save(&path, original.var_store(), &mut optimizer, &1_u64, limits)?;
+    let mut members = read_members(&path)?;
+    let metadata: serde_json::Value = serde_json::from_slice(&members["metadata.json"])?;
+    assert_eq!(metadata["version"], 2);
+    assert!(members["optimizer.json"].len() <= limits.json_bytes);
+    let binary = members.remove("optimizer.safetensors").unwrap();
+    let slots = safetensors::SafeTensors::deserialize(&binary)?;
+    assert_eq!(slots.len(), 6);
+    assert_eq!(slots.tensor("exp_avg/0.weight")?.shape(), &[64, 64]);
+    assert_eq!(slots.tensor("max_exp_avg_sq/0.bias")?.shape(), &[64]);
+
+    // Reproduce the original three-member, uncompressed format with the public
+    // serde representation. The same JSON budget cannot hold its byte arrays.
+    let saved = optimizer.state_dict()?;
+    members.insert("optimizer.json".into(), serde_json::to_vec(&saved)?);
+    members.insert(
+        "metadata.json".into(),
+        br#"{"version":1,"state":1}"#.to_vec(),
+    );
+    write_members(&legacy, &members)?;
+    let v1_bytes = fs::metadata(&legacy)?.len();
+    let v2_bytes = fs::metadata(&path)?.len();
+    println!("64x64 AdamW AMSGrad checkpoint bytes: v1={v1_bytes}, v2={v2_bytes}");
+    assert!(v2_bytes < v1_bytes);
+    assert!(TrainingCheckpoint::<u64>::read(&legacy, limits).is_err());
+    // The v1 reader also accepted standard SafeTensors string metadata
+    // alongside the weights. It does not contribute to the tensor count.
+    let tensors = safetensors::SafeTensors::deserialize(&members["model.safetensors"])?;
+    let tagged = safetensors::tensor::serialize(
+        tensors.tensors(),
+        &Some([("format".to_owned(), "pt".to_owned())].into()),
+    )?;
+    members.insert("model.safetensors".into(), tagged);
+    let tagged_legacy = directory.0.join("v1-tagged.rtckpt");
+    write_members(&tagged_legacy, &members)?;
+    step(&original, &mut optimizer)?;
+    for (source, policy) in [
+        (&path, limits),
+        (&legacy, CheckpointLimits::default()),
+        (
+            &tagged_legacy,
+            CheckpointLimits {
+                tensors: 2,
+                ..CheckpointLimits::default()
+            },
+        ),
+    ] {
+        let (resumed, mut opt) = build()?;
+        let checkpoint = TrainingCheckpoint::<u64>::read(source, policy)?;
+        assert_eq!(checkpoint.restore(resumed.var_store(), &mut opt)?, 1);
+        assert_eq!(opt.state_dict()?, saved);
+        step(&resumed, &mut opt)?;
+        assert_eq!(opt.state_dict()?, optimizer.state_dict()?);
+        for (name, value) in resumed.var_store().variables() {
+            assert!(value.f_equal(&original.var_store().variables()[&name])?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn binary_moments_reject_mismatches_and_enforce_limits_before_publication() -> TestResult {
+    use safetensors::{
+        Dtype, SafeTensors,
+        tensor::{TensorView, serialize},
+    };
+
+    let directory = Directory::new();
+    let path = directory.0.join("original.rtckpt");
+    let candidate = directory.0.join("candidate.rtckpt");
+    let (original, mut optimizer) = model()?;
+    let x = Tensor::from_slice(&[0.5_f32]).reshape([1, 1]);
+    optimizer.backward_step(&original.forward(&x)?.f_sum(x.kind())?)?;
+    let limits = CheckpointLimits::default();
+    checkpoint::save(&path, original.var_store(), &mut optimizer, &1_u64, limits)?;
+    let members = read_members(&path)?;
+    let before = optimizer.state_dict()?;
+    let saved = &members["optimizer.safetensors"];
+    assert!(saved.len() > members["model.safetensors"].len());
+    for policy in [
+        CheckpointLimits {
+            weight_bytes: saved.len() - 1,
+            ..limits
+        },
+        CheckpointLimits {
+            tensors: 2,
+            ..limits
+        },
+        CheckpointLimits {
+            json_bytes: members["optimizer.json"].len() - 1,
+            ..limits
+        },
+        CheckpointLimits {
+            archive_bytes: fs::metadata(&path)?.len() as usize - 1,
+            ..limits
+        },
+    ] {
+        assert!(TrainingCheckpoint::<u64>::read(&path, policy).is_err());
+        assert!(
+            checkpoint::save(
+                &candidate,
+                original.var_store(),
+                &mut optimizer,
+                &1_u64,
+                policy
+            )
+            .is_err()
+        );
+        assert!(!candidate.exists());
+        assert_eq!(fs::read_dir(&directory.0)?.count(), 1);
+        assert_eq!(before, optimizer.state_dict()?);
+    }
+
+    let reject = |key: &str, value: Option<Vec<u8>>| -> TestResult {
+        let mut modified = members.clone();
+        if let Some(value) = value {
+            modified.insert(key.to_owned(), value);
+        } else {
+            modified.remove(key);
+        }
+        write_members(&candidate, &modified)?;
+        assert!(
+            TrainingCheckpoint::<u64>::read(&candidate, limits).is_err(),
+            "{key}"
+        );
+        Ok(())
+    };
+    for name in members.keys() {
+        reject(name, None)?;
+    }
+    reject(
+        "metadata.json",
+        Some(br#"{"version":1,"state":1}"#.to_vec()),
+    )?;
+    reject("optimizer.json", Some(serde_json::to_vec(&before)?))?;
+    let mut metadata: serde_json::Value = serde_json::from_slice(&members["optimizer.json"])?;
+    metadata["steps"][1] = metadata["steps"][0].clone();
+    reject("optimizer.json", Some(serde_json::to_vec(&metadata)?))?;
+    // The pinned SafeTensors parser otherwise collapses duplicate JSON keys.
+    let body = 8 + u64::from_le_bytes(saved[..8].try_into()?) as usize;
+    let mut duplicate =
+        br#"{"exp_avg/0.bias":{"dtype":"F32","shape":[1],"data_offsets":[0,4]},"#.to_vec();
+    duplicate.extend_from_slice(&saved[9..body]);
+    duplicate.resize(duplicate.len().next_multiple_of(8), b' ');
+    let mut binary = (duplicate.len() as u64).to_le_bytes().to_vec();
+    binary.extend_from_slice(&duplicate);
+    binary.extend_from_slice(&saved[body..]);
+    reject("optimizer.safetensors", Some(binary))?;
+    let slots = SafeTensors::deserialize(saved)?;
+    for fault in ["missing", "extra", "name", "shape", "dtype"] {
+        let mut changed = slots.tensors();
+        match fault {
+            "missing" => {
+                changed.pop();
+            }
+            "extra" => changed.push(("extra".into(), slots.tensor("exp_avg/0.bias")?)),
+            "name" => changed[0].0 = "other/0.bias".into(),
+            "shape" => changed[0].1 = TensorView::new(Dtype::F32, vec![], &[0; 4])?,
+            "dtype" => {
+                changed[0].1 = TensorView::new(Dtype::I32, changed[0].1.shape().to_vec(), &[0; 4])?
+            }
+            _ => unreachable!(),
+        }
+        reject("optimizer.safetensors", Some(serialize(changed, &None)?))?;
+    }
+    Ok(())
+}
+
 fn update(
     model: &Sequential,
     optimizer: &mut Optimizer,
@@ -180,7 +403,6 @@ fn atomic_checkpoint_reproduces_next_loader_noise_optimizer_and_schedule_update(
 #[test]
 fn corrupt_mismatched_or_oversized_checkpoints_preserve_existing_models_and_files()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use std::io::{Read, Write};
     let directory = Directory::new();
     let path = directory.0.join("saved.rtckpt");
     let (original, mut optimizer) = model()?;
@@ -226,20 +448,12 @@ fn corrupt_mismatched_or_oversized_checkpoints_preserve_existing_models_and_file
     }
     assert_eq!(optimizer_before, different_optimizer.state_dict()?);
     let malformed = directory.0.join("future-version.rtckpt");
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes))?;
-    let mut output = zip::ZipWriter::new(fs::File::create(&malformed)?);
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index)?;
-        let name = entry.name().to_owned();
-        let mut content = Vec::new();
-        entry.read_to_end(&mut content)?;
-        if name == "metadata.json" {
-            content = br#"{"version":999,"state":1}"#.to_vec();
-        }
-        output.start_file(name, zip::write::FileOptions::default())?;
-        output.write_all(&content)?;
-    }
-    output.finish()?;
+    let mut members = read_members(&path)?;
+    members.insert(
+        "metadata.json".into(),
+        br#"{"version":999,"state":1}"#.to_vec(),
+    );
+    write_members(&malformed, &members)?;
     assert!(TrainingCheckpoint::<u64>::read(&malformed, limits).is_err());
     let truncated = directory.0.join("truncated.rtckpt");
     fs::write(&truncated, &bytes[..bytes.len() / 2])?;
@@ -257,36 +471,17 @@ fn corrupt_mismatched_or_oversized_checkpoints_preserve_existing_models_and_file
 #[test]
 fn malformed_boolean_bytes_and_false_member_sizes_fail_before_native_restore()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use std::io::{Cursor, Read, Write};
     let directory = Directory::new();
     let path = directory.0.join("original.rtckpt");
-    let (original, mut optimizer) = model()?;
+    let store = rusttorch::nn::VarStore::new(rusttorch::Device::Cpu);
+    let _ = store
+        .root()
+        .add("mask", Tensor::from_slice(&[false, true]), false);
+    let mut optimizer = AdamW::builder().build(&store)?;
     let limits = CheckpointLimits::default();
-    checkpoint::save(&path, original.var_store(), &mut optimizer, &1_u64, limits)?;
+    checkpoint::save(&path, &store, &mut optimizer, &1_u64, limits)?;
     let bytes = fs::read(&path)?;
-    let rewrite_weights =
-        |weights: &[u8]| -> std::result::Result<Vec<u8>, Box<dyn std::error::Error>> {
-            let mut archive = zip::ZipArchive::new(Cursor::new(&bytes))?;
-            let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
-            for index in 0..archive.len() {
-                let mut entry = archive.by_index(index)?;
-                let name = entry.name().to_owned();
-                let mut content = Vec::new();
-                entry.read_to_end(&mut content)?;
-                output.start_file(
-                    &name,
-                    zip::write::FileOptions::default()
-                        .compression_method(zip::CompressionMethod::Stored),
-                )?;
-                output.write_all(if name == "model.safetensors" {
-                    weights
-                } else {
-                    &content
-                })?;
-            }
-            Ok(output.finish()?.into_inner())
-        };
-
+    let mut members = read_members(&path)?;
     for (payload, accepted) in [([0_u8, 1], true), ([0_u8, 2], false), ([255_u8, 1], false)] {
         let view =
             safetensors::tensor::TensorView::new(safetensors::Dtype::BOOL, vec![2], &payload)?;
@@ -296,7 +491,8 @@ fn malformed_boolean_bytes_and_false_member_sizes_fail_before_native_restore()
         let candidate = directory
             .0
             .join(format!("bool-{}-{}.rtckpt", payload[0], payload[1]));
-        fs::write(&candidate, rewrite_weights(&weights)?)?;
+        members.insert("model.safetensors".into(), weights);
+        write_members(&candidate, &members)?;
         let result = TrainingCheckpoint::<u64>::read(&candidate, limits);
         if accepted {
             assert!(result.is_ok());
@@ -316,7 +512,7 @@ fn malformed_boolean_bytes_and_false_member_sizes_fail_before_native_restore()
     let footer = malformed.len() - 22;
     assert_eq!(&malformed[footer..footer + 4], b"PK\x05\x06");
     let mut entry = u32::from_le_bytes(malformed[footer + 16..footer + 20].try_into()?) as usize;
-    for _ in 0..3 {
+    for _ in 0..4 {
         assert_eq!(&malformed[entry..entry + 4], b"PK\x01\x02");
         malformed[entry + 24..entry + 28].copy_from_slice(&0_u32.to_le_bytes());
         let variable_bytes = [28, 30, 32]
@@ -477,7 +673,7 @@ fn zip_and_zip64_directory_counts_are_bounded_before_archive_allocation()
     for disk in [0_u32, 0] {
         zip64.extend_from_slice(&disk.to_le_bytes());
     }
-    for value in [3_u64, 3, size, offset] {
+    for value in [4_u64, 4, size, offset] {
         zip64.extend_from_slice(&value.to_le_bytes());
     }
     zip64.extend_from_slice(b"PK\x06\x07");

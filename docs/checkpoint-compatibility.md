@@ -3,7 +3,7 @@
 | What the next process needs | What to save | How to restore it |
 |---|---|---|
 | Predictions from a model whose architecture you can rebuild | Named weights and persistent buffers in SafeTensors | Construct the model on its destination device and call `load_weights`. Use `StateDictMapping` when layer names differ. |
-| The next optimizer update in the same training job | A version-one `.rtckpt` archive | Rebuild the model and optimizer, read `TrainingCheckpoint<Progress>`, and restore the saved state. |
+| The next optimizer update in the same training job | A version-two `.rtckpt` archive | Rebuild the model and optimizer, read `TrainingCheckpoint<Progress>`, and restore the saved state. |
 | An executable model without reconstructing each layer | A portable tensor program, a supported PT2/ONNX model, or a traced TorchScript model with its guards | Load through `deployment::Model` or `deployment::TracedModel`. |
 
 ## Resume from a completed update
@@ -61,6 +61,38 @@ same update boundary. Validate the dataset and restore the input stream before
 requesting the next batch. Select training or evaluation mode when rebuilding
 the model. The [training-state recipe](https://docs.rs/rusttorch/latest/rusttorch/tutorials/tools/#save-model-optimizer-and-application-state-together)
 shows how to include an isolated tensor generator.
+
+For CPU dropout, enable [`native-runtime`](native-runtime-capabilities.md#use-the-optional-native-runtime)
+and store `rusttorch::reproducibility::CpuRngState::capture()?` in your
+progress struct after the completed update. Rebuild the model and optimizer,
+validate the saved RNG state with `validate()` before applying any weights,
+then call `restore()` on the returned RNG state immediately before the next
+random operation. Keep other CPU draws paused through that boundary. The
+[dropout test](../tests/native_training.rs) compares loss, weights, optimizer
+moments and the next stream position after a restart. Saving the initial seed
+alone loses the stream position. Accelerator generators need separate handling.
+
+## Read older checkpoints and choose size limits
+
+`checkpoint::save` writes version two. The archive keeps model tensors in
+`model.safetensors` and optimizer moments in `optimizer.safetensors`. For
+example, Adam's first moment for `0.weight` is named `exp_avg/0.weight`.
+`optimizer.json` stores the algorithm, settings, parameter groups and step
+counters. `metadata.json` contains the archive version and your progress.
+Optimizer state that has no moments still includes an empty SafeTensors member.
+
+`TrainingCheckpoint::read` also accepts version-one archives with moments
+embedded in `optimizer.json`. To migrate, restore the original checkpoint and
+save to a new path. Keep the original file if you still need an older reader.
+The standalone `Optimizer::state_dict` serde format remains unchanged.
+
+The default `CheckpointLimits` allow 512 MiB and 100,000 tensors **per
+SafeTensors member**, 256 MiB per JSON member, and 1 GiB for the whole archive
+and its combined decoded payload. Count each optimizer slot separately.
+For example, after all parameters have received gradients, standard Adam
+needs two moments per parameter, while Adam with AMSGrad needs three.
+Allow for headers and ZIP overhead. Loading and saving stage data in memory,
+so these limits bound the file contents, not peak memory use.
 
 ## Share a model with another application
 

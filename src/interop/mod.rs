@@ -85,6 +85,9 @@
 //! [weight exchange guide](https://github.com/newpoluton-alt/RustTorch/blob/main/docs/model-interoperability.md)
 //! also covers importing weights from another application.
 
+#[cfg(feature = "native-runtime")]
+pub use crate::native::objects::DlPack;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},

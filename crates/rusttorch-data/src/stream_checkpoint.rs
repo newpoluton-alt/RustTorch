@@ -35,7 +35,7 @@ impl<S, C, F, I, M, N> StreamDataLoaderBuilder<S, C, F, I, M, N, CheckpointDisab
     /// recreate the same builder and call [`Self::resume`] to continue.
     ///
     /// Building requires a checkpoint factory, checkpointable sources/transforms,
-    /// ordered delivery, no byte budget, no custom initializer, no persistence,
+    /// global ordered delivery, no byte budget, no custom initializer, no persistence,
     /// and no timeout. Ordinary iterator batching has no checkpoint method.
     ///
     /// ```compile_fail
@@ -235,6 +235,9 @@ where
         return Err(invalid(
             "workers, prefetch_factor, and batch_size must be positive",
         ));
+    }
+    if config.worker_local {
+        return Err(invalid("exact stream checkpoints require global batching"));
     }
     if !config.ordered
         || config.persistent_workers

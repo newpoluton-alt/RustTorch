@@ -165,6 +165,57 @@ table digest are recorded in `compat/pytorch_bindings.toml`.
 [Binding sources](https://github.com/LaurentMazare/tch-rs/tree/4227b89b72059b0651ff83a38637693574e0a2d6),
 [PyTorch schema source](https://github.com/pytorch/pytorch/blob/cf30153c4c131c8164ee7798e5022d810682e2cb/aten/src/ATen/native/native_functions.yaml).
 
+## Pinned numerical and training contracts
+
+The pointwise, packed sequence, optimization, distribution, differentiation
+and deployment changes target PyTorch v2.13.0 at
+`cf30153c4c131c8164ee7798e5022d810682e2cb` under the BSD-3-Clause notice above.
+Reference paths include `aten/src/ATen/native/native_functions.yaml`,
+`torch/nn/utils/rnn.py`, `torch/nn/modules/rnn.py`,
+`torch/optim/lr_scheduler.py`, `torch/distributions/`,
+`torch/autograd/functional.py`, `torch/autograd/gradcheck.py`,
+`torch/_functorch/apis.py` and `torch/_vmap_internals.py`. The pointwise
+selection was checked against the pinned inventory and the generated
+fallible methods of `tch` 0.26.0. The implementations use native tensor
+operations and Rust control flow. The paired observations are measurements
+of independently constructed inputs produced by `scripts/pytorch_behavior.py`.
+The PT2 and ONNX tests use generated models under the existing deployment
+references below. No pretrained assets are included.
+
+## Optional native runtime adapter
+
+The original RustTorch adapter in `src/native/` compiles against PyTorch
+2.13.0, commit `cf30153c4c131c8164ee7798e5022d810682e2cb` (BSD-3-Clause,
+notice above). It uses `aten/src/ATen/CPUGeneratorImpl.h`, ATen random
+operators, `aten/src/ATen/LegacyVmapMode.h` and `torch/csrc/autograd/autograd.h`.
+The reference fixtures use
+`torch/random.py`, `torch/autograd/forward_ad.py` and the recurrent cells in
+`torch/nn/modules/rnn.py` at that pin. The fixtures construct their own data.
+No upstream headers, implementation files, datasets or weights are bundled.
+
+`tch` 0.26 provides dual creation and unpacking but lacks a safe level
+lifecycle and owned CPU generator state. The opt-in `native-runtime` feature
+reuses the existing locked `cc` build helper and `torch-sys` dependency for
+native compilation and header discovery. Both have MIT or Apache-2.0 terms
+and already appear in the inventory below. No new locked package is added.
+The feature compiles three original C++ translation units against the user's
+trusted runtime. Additional pinned interfaces include `ATen/DLConvertor.h`,
+`ATen/record_function.h`, `ATen/DeviceAccelerator.h`, `c10/core/Event.h`,
+`torch/library.h`, `torch/csrc/autograd/custom_function.h`,
+`torch/csrc/distributed/c10d/FileStore.hpp` and
+`torch/csrc/inductor/aoti_package/model_package_loader.h`. The bridge uses
+the tensor pointer convention in `torch-sys/libtch/torch_api.h` from the exact
+pin above. No DLPack headers or native libraries are redistributed.
+Review pointer ownership, callback teardown, thread-local state and the
+C++ ABI when upgrading either dependency.
+
+The 0.6 fixtures also target `torch/optim/radam.py`, `torch/optim/rprop.py`,
+`torch/nn/modules/activation.py`, `torch/utils/checkpoint.py`,
+`torch/distributions/{kl,constraints,transforms,transformed_distribution}.py`
+and `torch/nested/__init__.py` at that PyTorch revision. Tests use synthetic
+inputs and generated numerical observations. Audio and vision examples
+use PyTorch tensor operations and require no domain-specific Python package.
+
 ## Runtime acquisition and external components
 
 With RustTorch's default download feature, `torch-sys` downloads official

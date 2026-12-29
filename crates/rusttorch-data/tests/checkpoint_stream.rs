@@ -753,7 +753,7 @@ fn terminal_shards_do_not_hide_a_full_active_lane_with_a_gap() {
 
 #[test]
 fn capacity_overflow_and_unsupported_settings_reject_before_workers() {
-    for variant in 0..5 {
+    for variant in 0..6 {
         let counts = Arc::new(Counts::default());
         let builder = StreamDataLoaderBuilder::new(probe(&counts, &[]))
             .collate(VecCollate)
@@ -763,6 +763,7 @@ fn capacity_overflow_and_unsupported_settings_reject_before_workers() {
             1 => builder.prefetch_factor(usize::MAX),
             2 => builder.batch_size(usize::MAX),
             3 => builder.persistent_workers(true),
+            4 => builder.worker_local_batches(),
             _ => builder.timeout(std::time::Duration::from_secs(1)),
         };
         assert!(builder.build().is_err());

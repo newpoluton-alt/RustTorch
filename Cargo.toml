@@ -31,7 +31,7 @@ default-members = ["."]
 resolver = "2"
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.88"
 repository = "https://github.com/newpoluton-alt/RustTorch"
@@ -45,18 +45,19 @@ rand_chacha = "0.3"
 crossbeam-channel = "0.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-rusttorch-core = { version = "=0.5.0", path = "crates/rusttorch-core", default-features = false }
-rusttorch-data = { version = "=0.5.0", path = "crates/rusttorch-data", default-features = false }
-rusttorch-vision = { version = "=0.5.0", path = "crates/rusttorch-vision", default-features = false }
-rusttorch-codec = { version = "=0.5.0", path = "crates/rusttorch-codec", default-features = false }
-rusttorch-audio = { version = "=0.5.0", path = "crates/rusttorch-audio", default-features = false }
-rusttorch-text = { version = "=0.5.0", path = "crates/rusttorch-text", default-features = false }
-rusttorch-tabular = { version = "=0.5.0", path = "crates/rusttorch-tabular", default-features = false }
+rusttorch-core = { version = "=0.6.0", path = "crates/rusttorch-core", default-features = false }
+rusttorch-data = { version = "=0.6.0", path = "crates/rusttorch-data", default-features = false }
+rusttorch-vision = { version = "=0.6.0", path = "crates/rusttorch-vision", default-features = false }
+rusttorch-codec = { version = "=0.6.0", path = "crates/rusttorch-codec", default-features = false }
+rusttorch-audio = { version = "=0.6.0", path = "crates/rusttorch-audio", default-features = false }
+rusttorch-text = { version = "=0.6.0", path = "crates/rusttorch-text", default-features = false }
+rusttorch-tabular = { version = "=0.6.0", path = "crates/rusttorch-tabular", default-features = false }
 
 [features]
 default = ["download-libtorch"]
 download-libtorch = ["rusttorch-core/download-libtorch", "rusttorch-vision?/download-libtorch", "rusttorch-codec?/download-libtorch", "rusttorch-audio?/download-libtorch", "rusttorch-text?/download-libtorch", "rusttorch-tabular?/download-libtorch"]
 doc-only = ["rusttorch-core/doc-only", "rusttorch-vision?/doc-only", "rusttorch-codec?/doc-only", "rusttorch-audio?/doc-only", "rusttorch-text?/doc-only", "rusttorch-tabular?/doc-only"]
+native-runtime = ["dep:cc", "dep:torch-sys"]
 vision = ["dep:rusttorch-vision"]
 codec = ["dep:rusttorch-codec", "rusttorch-codec/system"]
 codec-vcpkg = ["dep:rusttorch-codec", "rusttorch-codec/vcpkg"]
@@ -70,6 +71,7 @@ full = ["vision", "codec", "audio", "rusttorch-audio/codec", "text", "tabular", 
 rusttorch-core.workspace = true
 rusttorch-data.workspace = true
 tch.workspace = true
+torch-sys = { version = "=0.26.0", optional = true }
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 rand.workspace = true
@@ -84,6 +86,9 @@ rusttorch-audio = { workspace = true, optional = true }
 rusttorch-text = { workspace = true, optional = true }
 rusttorch-tabular = { workspace = true, optional = true }
 
+[build-dependencies]
+cc = { version = "1", optional = true }
+
 [package.metadata.docs.rs]
 no-default-features = true
-features = ["doc-only", "full"]
+features = ["doc-only", "full", "native-runtime"]

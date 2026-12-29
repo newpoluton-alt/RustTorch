@@ -27,10 +27,9 @@ inference inside a Rust application. The API is evolving in the 0.x series. The
 
 ## Installation
 
-Use Rust 1.88 or newer. These examples use the 0.5 API. If
-[crates.io](https://crates.io/crates/rusttorch) still lists 0.4.0, use the
-source checkout below for RMSNorm and `with_grad`. For applications staying
-on 0.4, use the [0.4 API reference](https://docs.rs/rusttorch/0.4.0).
+Use Rust 1.88 or newer. [RustTorch 0.5.0](https://github.com/newpoluton-alt/RustTorch/releases/tag/v0.5.0)
+is the previous release. This checkout targets [0.6.0](CHANGELOG.md#060---2026-12-29).
+Use the source instructions until all nine crates appear on crates.io.
 
 ### From a source checkout
 
@@ -52,14 +51,14 @@ from the RustTorch checkout.
 
 ### From crates.io
 
-Once both 0.5 packages appear on crates.io, start a new project with these
-commands.
+Once 0.6.0 is available, install the matching CLI and library. For 0.5,
+use `--version 0.5.0` and `rusttorch@0.5` instead.
 
 ```sh
-cargo install rusttorch-cli --version 0.5.0
+cargo install rusttorch-cli --version 0.6.0
 cargo new rusttorch-demo
 cd rusttorch-demo
-cargo add rusttorch@0.5
+cargo add rusttorch@0.6
 rusttorch setup --backend auto
 ```
 
@@ -68,6 +67,29 @@ setup can download a large LibTorch archive. Use `--backend cpu` to select CPU
 or `--backend cuda-12.6` for the managed CUDA distribution on a supported host.
 See [platform setup](docs/platform-support.md) for prerequisites and runtime
 library paths.
+
+## Try 0.6 from source
+
+Run `cargo run --locked --example cnn` to train a small convolutional classifier
+on generated data, resume Adam and compare held-out predictions after PT2 and
+ONNX export. [Use local MNIST files](docs/domain-data.md) to run the same workflow
+with real digits. [Checkpoints](docs/checkpoint-compatibility.md) now store
+optimizer tensors in binary form and still read version-one archives.
+
+The checkout also includes [pointwise operations](docs/tensor-workflows.md#apply-a-pointwise-function),
+[packed sequence models](docs/sequence-models.md#run-a-batch-of-unequal-length-sequences),
+[learning-rate warmup and restarts](docs/training.md#warm-up-decay-and-restart-group-rates)
+and [distribution quantiles](docs/differentiation.md#choose-a-continuous-distribution-and-compute-quantiles).
+
+The [0.6 roadmap](docs/roadmap.md) lists measured CPU behavior and open
+work for all fourteen areas. New APIs include compressed sparse and nested
+tensors, activation recomputation, RAdam and Rprop, transformed distributions,
+process-backed datasets and tracing of pure tensor functions.
+
+For CPU dropout replay, custom backward functions, native operator profiling,
+DLPack, c10d FileStore or trusted CPU AOTInductor inference, enable
+[`native-runtime`](docs/native-runtime-capabilities.md#use-the-optional-native-runtime).
+To validate a GPU, run the [device qualification checks](docs/backend-parity.md#require-a-device).
 
 ## New in 0.5
 
@@ -176,7 +198,7 @@ checkpoint/resume combinations.
 | Attention and sequence models | MultiheadAttention, Transformer layers, encoder/decoder stacks |
 | Learned categorical or token features | `nn::Embedding` |
 | Model training | Configurable regression/classification losses and seven optimizer families |
-| Training controls | Parameter groups, five schedulers, optimizer checkpoints, gradient clipping/scaling |
+| Training controls | Parameter groups, nine schedulers in the checkout, optimizer checkpoints, gradient clipping/scaling |
 | Mixed precision | CUDA autocast with strict device selection and unwind-safe scopes |
 | Input pipelines | Datasets, samplers, collation, bounded workers, streams, and checkpoints |
 | Weight persistence | SafeTensors with strict validation and explicit name mappings |
@@ -188,7 +210,7 @@ and enable `doc-only`. **`doc-only` cannot run a model.**
 
 ```toml
 [dependencies]
-rusttorch = { version = "0.5", default-features = false, features = ["doc-only"] }
+rusttorch = { version = "0.6", default-features = false, features = ["doc-only"] }
 ```
 
 Optional features enable data formats without changing existing tensor/model imports:
@@ -203,7 +225,7 @@ Optional features enable data formats without changing existing tensor/model imp
 | `codec` | Timestamped CPU audio/video from installed FFmpeg 8 | `rusttorch::codec` |
 | `full` | All of the above, including native codec linking | All domain APIs |
 
-For example, `cargo add rusttorch@0.5 --features vision,text` enables image and
+For example, `cargo add rusttorch@0.6 --features vision,text` enables image and
 text pipelines. Each package also works directly with `rusttorch-data` and
 `rusttorch-core`. Follow the [domain guide](docs/domain-data.md) for complete
 examples, supported formats, finite input limits and native linking choices.

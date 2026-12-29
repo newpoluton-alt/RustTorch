@@ -14,6 +14,9 @@
 //! # Ok::<(), rusttorch::RustTorchError>(())
 //! ```
 
+#[cfg(feature = "native-runtime")]
+pub use crate::native::{CpuGenerator, CpuRngState};
+
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha12Rng;
 use serde::{Deserialize, Serialize};

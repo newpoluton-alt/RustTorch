@@ -139,6 +139,29 @@ impl Waveform {
         self.samples = self.samples.f_mul_scalar(factor)?;
         Ok(self)
     }
+    /// Emphasizes high frequencies independently per channel before feature
+    /// extraction, for example `wave.preemphasis(0.97)?`. Keeps the first frame
+    /// and computes `x[t] - coefficient * x[t-1]` thereafter. The coefficient
+    /// must lie in [0, 1]. Gradients, timestamps and channel layout are preserved.
+    pub fn preemphasis(mut self, coefficient: f64) -> Result<Self> {
+        self.validate()?;
+        if !(0. ..=1.).contains(&coefficient) {
+            return Err(AudioError::Invalid(
+                "preemphasis requires a coefficient in [0, 1]".into(),
+            ));
+        }
+        let frames = self.samples.size()[1];
+        if frames > 1 {
+            let first = self.samples.f_narrow(1, 0, 1)?;
+            let previous = self.samples.f_narrow(1, 0, frames - 1)?;
+            let rest = self
+                .samples
+                .f_narrow(1, 1, frames - 1)?
+                .f_sub(&previous.f_mul_scalar(coefficient)?)?;
+            self.samples = Tensor::f_cat(&[first, rest], 1)?;
+        }
+        Ok(self)
+    }
     /// Adds deterministic uniform noise in `[-amplitude, amplitude]` using task
     /// randomness. Does not read or reseed LibTorch's global random generator.
     pub fn add_noise(
@@ -493,6 +516,62 @@ pub fn mel_filter_bank(
     }
     Ok(Tensor::f_from_slice(&values)?.f_reshape([n_mels as i64, bins as i64])?)
 }
+/// Estimates feature derivatives along the last axis using a centered linear
+/// regression with replicated endpoints. The window must be odd and at least
+/// three. Shapes and gradients are preserved for nonempty Float/Double inputs.
+///
+/// ```
+/// # use rusttorch_audio::{compute_deltas, Result};
+/// # use rusttorch_core::Tensor;
+/// # fn example(features: &Tensor) -> Result<Tensor> {
+/// let velocity = compute_deltas(features, 5, Default::default())?;
+/// compute_deltas(&velocity, 5, Default::default())
+/// # }
+/// ```
+pub fn compute_deltas(input: &Tensor, window: u32, limits: ResourceLimits) -> Result<Tensor> {
+    if !input.defined()
+        || !matches!(input.kind(), Kind::Float | Kind::Double)
+        || input.dim() == 0
+        || input.numel() == 0
+        || input.is_sparse()
+        || window < 3
+        || window.is_multiple_of(2)
+    {
+        return Err(AudioError::Invalid(
+            "expected nonempty floating features and an odd window >= 3".into(),
+        ));
+    }
+    let shape = input.size();
+    let frames = *shape.last().expect("checked non-scalar input");
+    let rows = input.numel() / frames as usize;
+    let padded = (frames as usize)
+        .checked_add(window as usize - 1)
+        .ok_or_else(|| AudioError::Invalid("delta padding overflow".into()))?;
+    let elements = limits.tensor_elements(&[rows, padded])?;
+    let bytes = elements
+        .checked_add(window as usize)
+        .and_then(|n| n.checked_mul(input.kind().elt_size_in_bytes()))
+        .ok_or_else(|| AudioError::Invalid("delta allocation overflow".into()))?;
+    limits.check(
+        "padded features and delta kernel",
+        bytes,
+        limits.max_decoded_bytes,
+    )?;
+    let radius = i64::from(window / 2);
+    // Sum of the squared integer offsets from -radius to +radius.
+    let r = radius as f64;
+    let denominator = r * (r + 1.) * (2. * r + 1.) / 3.;
+    let kernel = Tensor::f_arange_start(-radius, radius + 1, (input.kind(), input.device()))?
+        .f_reshape([1, 1, i64::from(window)])?;
+    let padded = input
+        .f_reshape([-1, 1, frames])?
+        .f_replication_pad1d([radius, radius])?;
+    Ok(padded
+        .f_conv1d(&kernel, None::<&Tensor>, [1], [0], [1], 1)?
+        .f_div_scalar(denominator)?
+        .f_reshape(shape)?)
+}
+
 /// Masks a contiguous frequency/time axis with a finite constant, without
 /// changing the input's storage. Axis and interval must be in bounds.
 pub fn mask_axis(

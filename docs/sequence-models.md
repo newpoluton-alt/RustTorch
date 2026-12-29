@@ -84,11 +84,113 @@ fn main() -> rusttorch::Result<()> {
 ```
 
 The same protocol uses `(hidden, cell)` for an LSTM. Continuous forward-only
-streams require a unidirectional model: a reverse direction needs future
-observations and changes its result when chunk boundaries change. Packed
-variable-length recurrent sequences and standalone recurrent cells are not
-exposed yet; padding a recurrent sequence does not automatically stop its
-state updates.
+streams require a unidirectional model because a reverse direction needs
+future observations and changes its result when chunk boundaries change.
+
+## Run a batch of unequal-length sequences
+
+Dense recurrent layers update their state even on zero padding. For a batch
+of right-padded sequences, pack the valid prefixes so the recurrent kernel
+stops each example at its actual length. This example uses a bidirectional
+GRU and keeps the original order of three recordings.
+
+```rust
+use rusttorch::{
+    Device, Kind, Tensor,
+    nn::{RnnConfig, VarStore, pack_padded_sequence, pad_packed_sequence},
+};
+
+fn main() -> rusttorch::Result<()> {
+    let store = VarStore::new(Device::Cpu);
+    let encoder = RnnConfig::new(2, 4)
+        .bidirectional(true)
+        .build_gru(&store.root())?;
+    let x = Tensor::randn([3, 5, 2], (Kind::Float, Device::Cpu))
+        .set_requires_grad(true);
+    let lengths = [2, 4, 1];
+    let packed = pack_padded_sequence(&x, &lengths, true, false)?;
+    let (encoded, hidden) = encoder.forward_packed_t(&packed, None, true)?;
+    assert_eq!(encoded.data().size(), [7, 8]);
+    assert_eq!(hidden.size(), [2, 3, 4]);
+    let (dense, restored) = pad_packed_sequence(&encoded, true, 0., Some(5))?;
+    assert_eq!(dense.size(), [3, 5, 8]);
+    assert_eq!(Vec::<i64>::try_from(restored)?, lengths);
+    encoded.data().square().mean(Kind::Float).f_backward()?;
+    assert!(x.grad().defined());
+    Ok(())
+}
+```
+
+Pass one positive length per example as a Rust `&[i64]`. Lengths beyond the
+input time dimension are rejected before dispatch. The final packing argument
+is `enforce_sorted`. Set it to `true` for batches already ordered by decreasing
+length, including ties. With `false`, the packed data is sorted internally.
+Initial and final states, padded outputs and returned lengths always follow the
+original batch order. Packing and padding each take their own `batch_first`
+flag. The layer's layout setting applies only to dense input. Use `None` for
+the padded length to stop at the longest valid sequence.
+
+`Rnn`, `Gru` and `Lstm` all accept a `PackedSequence` via `forward_packed_t`.
+A subsequent recurrent layer can consume the packed output directly. For a
+projected LSTM, the hidden state uses the projection width and the cell state
+uses the original hidden width. Both have shape `[layers × directions, batch,
+width]`. Packing and padding also support token IDs or labels without a feature
+axis. The recurrent kernels expect one feature axis matching the input width.
+
+For a slice of recordings, `pack_sequence(&items, false)?` infers the lengths
+from their leading dimensions and `unpack_sequence(&encoded)?` returns the
+individual outputs in the same order. Use `pad_sequence` for a dense batch
+with either `PaddingSide::Left` or `PaddingSide::Right`. Only right-padded
+batches can go straight into `pack_padded_sequence` or `unpad_sequence`.
+The latter accepts zero lengths and leaves the caller's tensor layout unchanged.
+List entries must have matching trailing dimensions, dtype and device.
+
+Use `packed.to(DeviceSpec::Cpu, Kind::Double)?` to change the data's device
+and dtype together. Batch sizes stay on the CPU. The sorting and inverse
+indices stay on the same device as the data and retain their integer dtype.
+You can inspect these with `sorted_indices()` and `unsorted_indices()`.
+Both return copies. `invert_permutation` also accepts an optional permutation
+and checks that it includes each batch index exactly once.
+
+## Update a recurrent cell one observation at a time
+
+Use `RnnCellConfig` when you control the time loop, for example when receiving
+one sensor reading at a time. This example carries both LSTM states and
+differentiates the last prediction through both readings.
+
+```rust
+use rusttorch::{Device, Kind, Tensor, nn::{RnnCellConfig, VarStore}};
+
+fn main() -> rusttorch::Result<()> {
+    let store = VarStore::new(Device::Cpu);
+    let cell = RnnCellConfig::new(2, 4).build_lstm(&(store.root() / "sensor"))?;
+    let first = Tensor::from_slice(&[0.1_f32, 0.3]).set_requires_grad(true);
+    let second = Tensor::from_slice(&[0.2_f32, 0.5]);
+    let (hidden, memory) = cell.forward(&first, None)?;
+    let (prediction, _) = cell.forward(&second, Some((&hidden, &memory)))?;
+    prediction.square().mean(Kind::Float).f_backward()?;
+    assert_eq!(prediction.size(), [4]);
+    assert!(first.grad().defined());
+    assert!(cell.weight_hh().grad().defined());
+    Ok(())
+}
+```
+
+`build_rnn` accepts `RnnActivation::Tanh` or `RnnActivation::Relu`. Both
+the vanilla RNN and `build_gru` use a single hidden tensor, so the next call
+is `cell.forward(&next, Some(&hidden))`. Passing `None` starts a new stream
+at zero. Detach every carried state to truncate backpropagation.
+
+| Input to one step | Shape of each state |
+|---|---|
+| `[input_size]` | `[hidden_size]` |
+| `[batch, input_size]` | `[batch, hidden_size]` |
+
+Use positive widths and the same floating-point dtype and device as the
+parameters. Cells register `weight_ih`, `weight_hh`, `bias_ih` and `bias_hh`
+under their model path. The example uses `sensor.weight_ih`. Calling
+`.bias(false)` before building omits both biases. Single-step cells have no
+layer suffix, time axis, projection, bidirectional mode or internal dropout.
 
 ## Encode token features with attention
 
@@ -137,6 +239,38 @@ and `forward_without_weights_t` computes only the output using native scaled
 dot-product attention. Output-only attention contributes zero features for a
 fully blocked row before its output projection. Returned attention maps use
 ordinary softmax, which yields NaNs for a fully blocked row.
+
+## Attend to keys and values of different widths
+
+For cross-attention, set `kdim` to the width of each key and `vdim` to the
+width of each value. Each defaults independently to the query width. The
+model projects all three into the query feature space before dividing them
+among heads. Only the query width must be divisible by the number of heads.
+
+```rust
+use rusttorch::{Device, Kind, Tensor, nn::{AttentionMask, MultiheadAttentionConfig, VarStore}};
+
+fn main() -> rusttorch::Result<()> {
+    let store = VarStore::new(Device::Cpu);
+    let attention = MultiheadAttentionConfig::new(8, 2)
+        .kdim(3).vdim(5).batch_first(true).build(&store.root())?;
+    let options = (Kind::Float, Device::Cpu);
+    let queries = Tensor::randn([2, 4, 8], options);
+    let keys = Tensor::randn([2, 7, 3], options);
+    let values = Tensor::randn([2, 7, 5], options);
+    let (output, weights) = attention.forward_t(
+        &queries, &keys, &values, AttentionMask::default(), false,
+    )?;
+    assert_eq!(output.size(), [2, 4, 8]);
+    assert_eq!(weights.size(), [2, 4, 7]);
+    Ok(())
+}
+```
+
+Keys and values must describe the same source positions, with matching
+batch sizes. All three inputs must share a dtype and device with the layer.
+Use `forward_t`, `forward_per_head_t` or `forward_without_weights_t` with
+separate inputs. The single-input `Module` interface requires equal widths.
 
 ## Translate source features into a target sequence
 
@@ -211,9 +345,14 @@ Transformer stacks use `encoder.layers.0.self_attn.in_proj_weight`,
 parameters. All layers, directions, and normalization parameters participate
 in optimizer updates and state dictionaries.
 
-The implemented attention interface uses equal query, key, and value feature
-widths. Separate key/value widths, appended bias or zero tokens, nested tensors,
-and key/value caches remain outside this API. Transformer stacks operate on
+Equal-width attention keeps the existing `in_proj_weight` layout. If either
+source width differs, the layer registers `q_proj_weight`, `k_proj_weight`
+and `v_proj_weight` separately. The optional `in_proj_bias` remains packed
+in query, key, value order. Rebuild the layer with the same widths before
+loading its weights.
+
+Appended bias or zero tokens, nested tensors and key/value caches remain
+outside this API. Transformer stacks operate on
 dense tensors and supply neither token embeddings nor positional encodings.
 Tests currently provide CPU numerical evidence; accelerator support must be
 verified on the intended hardware before making backend-specific claims.

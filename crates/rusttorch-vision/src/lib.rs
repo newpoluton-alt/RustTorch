@@ -172,6 +172,45 @@ impl VisionSample {
         }
         Ok(self)
     }
+    fn statistics(&self, mean: [f32; 3], std: [f32; 3]) -> Result<(Tensor, Tensor)> {
+        self.validate()?;
+        if self.image.kind() != Kind::Float
+            || mean.iter().any(|v| !v.is_finite())
+            || std.iter().any(|v| !v.is_finite() || *v <= 0.)
+        {
+            return Err(VisionError::Invalid(
+                "expected Float image, finite RGB means and positive finite standard deviations"
+                    .into(),
+            ));
+        }
+        let channel = |values: &[f32]| {
+            Tensor::f_from_slice(values)?
+                .f_reshape([3, 1, 1])?
+                .f_to_device(self.image.device())
+        };
+        Ok((channel(&mean)?, channel(&std)?))
+    }
+    /// Standardizes Float pixels in RGB order using `(image - mean) / std`.
+    /// Each standard deviation must be finite and positive. Targets are unchanged.
+    ///
+    /// ```
+    /// # use rusttorch_vision::{VisionSample, Result};
+    /// # fn prepare(sample: VisionSample) -> Result<VisionSample> {
+    /// sample.to_float()?.normalize([0.5; 3], [0.25; 3])
+    /// # }
+    /// ```
+    pub fn normalize(mut self, mean: [f32; 3], std: [f32; 3]) -> Result<Self> {
+        let (mean, std) = self.statistics(mean, std)?;
+        self.image = self.image.f_sub(&mean)?.f_div(&std)?;
+        Ok(self)
+    }
+    /// Reverses [`Self::normalize`] with the same RGB statistics, without clipping.
+    /// For example, `sample.denormalize([0.5; 3], [0.25; 3])` restores Float pixels.
+    pub fn denormalize(mut self, mean: [f32; 3], std: [f32; 3]) -> Result<Self> {
+        let (mean, std) = self.statistics(mean, std)?;
+        self.image = self.image.f_mul(&std)?.f_add(&mean)?;
+        Ok(self)
+    }
     /// Resizes RGB with bilinear interpolation and masks with nearest-neighbor.
     /// All boxes/keypoints use the same scale factors. Does not mutate input storage.
     pub fn resize(mut self, height: u32, width: u32, limits: ResourceLimits) -> Result<Self> {
@@ -237,6 +276,44 @@ impl VisionSample {
         }
         for k in &mut self.keypoints {
             k.x = width - k.x;
+        }
+        Ok(self)
+    }
+    /// Mirrors all geometry from top to bottom. For example, `sample.vertical_flip()?`
+    /// mirrors pixels and mask rows while preserving label and keypoint order.
+    pub fn vertical_flip(mut self) -> Result<Self> {
+        self.validate()?;
+        let height = self.image.size()[1] as f64;
+        self.image = self.image.f_flip([1])?;
+        self.mask = self.mask.map(|m| m.f_flip([0])).transpose()?;
+        for b in &mut self.boxes {
+            (b.y_min, b.y_max) = (height - b.y_max, height - b.y_min);
+        }
+        for k in &mut self.keypoints {
+            k.y = height - k.y;
+        }
+        Ok(self)
+    }
+    /// Rotates the image and targets counterclockwise in quarter turns, without
+    /// interpolation. Use `sample.rotate90(-1)?` for one clockwise turn.
+    pub fn rotate90(mut self, turns: i64) -> Result<Self> {
+        self.validate()?;
+        let turns = turns.rem_euclid(4);
+        let size = self.image.size();
+        let (mut width, mut height) = (size[2] as f64, size[1] as f64);
+        self.image = self.image.f_rot90(turns, [1, 2])?;
+        self.mask = self.mask.map(|m| m.f_rot90(turns, [0, 1])).transpose()?;
+        // Pixel-edge coordinates rotate about the image extent, not the
+        // index of the last pixel. Odd quarter turns swap width and height.
+        for _ in 0..turns {
+            for b in &mut self.boxes {
+                (b.x_min, b.x_max, b.y_min, b.y_max) =
+                    (b.y_min, b.y_max, width - b.x_max, width - b.x_min);
+            }
+            for k in &mut self.keypoints {
+                (k.x, k.y) = (k.y, width - k.x);
+            }
+            std::mem::swap(&mut width, &mut height);
         }
         Ok(self)
     }

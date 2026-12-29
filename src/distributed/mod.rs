@@ -25,6 +25,9 @@
 //! accumulation, checkpoint and resharding workflows. CUDA/NCCL, asynchronous
 //! work handles, automatic backward hooks and communication overlap are absent.
 
+#[cfg(feature = "native-runtime")]
+pub use crate::native::objects::FileStore;
+
 mod process;
 mod training;
 

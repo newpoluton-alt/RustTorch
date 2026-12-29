@@ -148,6 +148,35 @@ limitations = "CPU only."
         with self.assertRaisesRegex(ValueError, "absent from binding evidence"):
             self.check(self.manifest() + extra)
 
+    def test_local_binding_pins_exact_source_and_normalizes_line_endings(self):
+        source = self.root / "relu.rs"
+        source.write_bytes(b"pub fn relu() {}\r\n")
+        (self.root / "tests").mkdir()
+        (self.root / "tests/witness.rs").write_text(
+            "#[test]\nfn works() {\n    rusttorch::relu();\n}\n", encoding="utf-8"
+        )
+        self.ledger["api"][0]["rust_symbols"] = ["rusttorch::relu"]
+        digest = hashlib.sha256(b"pub fn relu() {}\n").hexdigest()
+        manifest = self.manifest().replace(
+            bindings.unresolved_digest([PYTHON]), bindings.unresolved_digest([])
+        ) + f'''[[binding]]
+id = "{PYTHON}"
+route = "rust"
+rust_symbol = "rusttorch::relu"
+source = "relu.rs"
+source_sha256 = "{digest}"
+evidence = "tests/witness.rs::works"
+limitations = "CPU only."
+'''
+        self.assertEqual(self.check(manifest)[PYTHON], "rust")
+        with self.assertRaisesRegex(ValueError, "only local Rust"):
+            self.check(manifest.replace('route = "rust"', 'route = "pinned_cpp"'))
+        with self.assertRaisesRegex(ValueError, "invalid"):
+            self.check(manifest + f'source_commit = "{TORCH}"\n')
+        source.write_bytes(b"pub fn relu() { panic!() }\n")
+        with self.assertRaisesRegex(ValueError, "source digest differs"):
+            self.check(manifest)
+
     def test_duplicate_capability_and_unproven_route_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             self.check(self.manifest().replace('["meta"]', '["meta", "meta"]'))

@@ -4,8 +4,8 @@ use rusttorch::{
     Device, Kind, Result, Tensor,
     interop::{load_state_dict, save_state_dict},
     nn::{
-        AttentionMask, MultiheadAttentionConfig, RnnActivation, RnnConfig, TransformerActivation,
-        TransformerConfig, TransformerMasks, VarStore,
+        AttentionMask, MultiheadAttentionConfig, RnnActivation, RnnCellConfig, RnnConfig,
+        TransformerActivation, TransformerConfig, TransformerMasks, VarStore,
     },
     no_grad,
 };
@@ -145,6 +145,149 @@ fn recurrent_validation_rejects_undefined_shapes_dtypes_and_bad_configuration() 
 }
 
 #[test]
+fn recurrent_cells_preserve_parameters_states_and_gradients() -> Result<()> {
+    let store = VarStore::new(Device::Cpu);
+    let config = RnnCellConfig::new(2, 3);
+    let rnn: rusttorch::nn::RnnCell =
+        config.build_rnn(&(store.root() / "rnn"), RnnActivation::Tanh)?;
+    let gru: rusttorch::nn::GruCell = config.build_gru(&(store.root() / "gru"))?;
+    let lstm: rusttorch::nn::LstmCell = config.build_lstm(&(store.root() / "lstm"))?;
+    let vars = store.variables();
+    assert_eq!(vars.len(), 12);
+    for (name, gates, ih, hh, bi, bh) in [
+        (
+            "rnn",
+            1,
+            rusttorch::nn::RnnCell::weight_ih(&rnn),
+            rusttorch::nn::RnnCell::weight_hh(&rnn),
+            rusttorch::nn::RnnCell::bias_ih(&rnn),
+            rusttorch::nn::RnnCell::bias_hh(&rnn),
+        ),
+        (
+            "gru",
+            3,
+            rusttorch::nn::GruCell::weight_ih(&gru),
+            rusttorch::nn::GruCell::weight_hh(&gru),
+            rusttorch::nn::GruCell::bias_ih(&gru),
+            rusttorch::nn::GruCell::bias_hh(&gru),
+        ),
+        (
+            "lstm",
+            4,
+            rusttorch::nn::LstmCell::weight_ih(&lstm),
+            rusttorch::nn::LstmCell::weight_hh(&lstm),
+            rusttorch::nn::LstmCell::bias_ih(&lstm),
+            rusttorch::nn::LstmCell::bias_hh(&lstm),
+        ),
+    ] {
+        assert_eq!(ih.size(), [3 * gates, 2]);
+        assert_eq!(hh.size(), [3 * gates, 3]);
+        assert_eq!(bi.unwrap().size(), [3 * gates]);
+        assert_eq!(bh.unwrap().size(), [3 * gates]);
+        for (key, tensor) in [
+            ("weight_ih", ih),
+            ("weight_hh", hh),
+            ("bias_ih", bi.unwrap()),
+            ("bias_hh", bh.unwrap()),
+        ] {
+            assert!(tensor.f_equal(&vars[&format!("{name}.{key}")])?);
+            assert!(tensor.abs().max().double_value(&[]) <= 1. / 3_f64.sqrt());
+        }
+    }
+
+    let input = Tensor::from_slice(&[0.25_f32, -0.5]).set_requires_grad(true);
+    let zero = Tensor::zeros([3], (Kind::Float, Device::Cpu));
+    let h = rusttorch::nn::RnnCell::forward(&rnn, &input, None)?;
+    let g = rusttorch::nn::GruCell::forward(&gru, &input, None)?;
+    let (hidden, memory) = rusttorch::nn::LstmCell::forward(&lstm, &input, None)?;
+    assert_eq!(h.size(), [3]);
+    assert_eq!(g.size(), [3]);
+    assert_eq!(hidden.size(), [3]);
+    assert_eq!(memory.size(), [3]);
+    close(&h, &rnn.forward(&input, Some(&zero))?, "initial RNN");
+    close(&g, &gru.forward(&input, Some(&zero))?, "initial GRU");
+    let (h0, c0) = lstm.forward(&input, Some((&zero, &zero)))?;
+    close(&hidden, &h0, "initial LSTM hidden");
+    close(&memory, &c0, "initial LSTM memory");
+    let (h1, c1) = lstm.forward(&input, Some((&hidden, &memory)))?;
+    let loss = rnn.forward(&input, Some(&h))? + gru.forward(&input, Some(&g))? + h1 + c1;
+    loss.sum(Kind::Float).f_backward()?;
+    assert!(input.grad().defined());
+    for tensor in vars.values() {
+        assert!(tensor.grad().defined());
+    }
+
+    let no_bias = config
+        .bias(false)
+        .build_rnn(&(store.root() / "plain"), RnnActivation::Relu)?;
+    assert!(no_bias.bias_ih().is_none() && no_bias.bias_hh().is_none());
+    assert_eq!(store.variables().len(), 14);
+    let batch = input.unsqueeze(0).expand([4, 2], true);
+    let state = no_bias.forward(&batch, None)?;
+    assert_eq!(state.size(), [4, 3]);
+    assert!(state.min().double_value(&[]) >= 0.);
+    let empty = Tensor::zeros([0, 2], (Kind::Float, Device::Cpu));
+    assert_eq!(rnn.forward(&empty, None)?.size(), [0, 3]);
+    assert_eq!(gru.forward(&empty, None)?.size(), [0, 3]);
+    let (h, c) = lstm.forward(&empty, None)?;
+    assert_eq!(h.size(), [0, 3]);
+    assert_eq!(c.size(), [0, 3]);
+    Ok(())
+}
+
+#[test]
+fn recurrent_cells_reject_invalid_configuration_inputs_and_states() -> Result<()> {
+    let mut store = VarStore::new(Device::Cpu);
+    for config in [
+        RnnCellConfig::new(0, 3),
+        RnnCellConfig::new(3, -1),
+        RnnCellConfig::new(1, i64::MAX),
+        RnnCellConfig::new(i64::MAX, 1),
+    ] {
+        assert!(config.build_lstm(&store.root()).is_err());
+        assert!(store.variables().is_empty());
+    }
+    let config = RnnCellConfig::new(2, 3);
+    store.set_kind(Kind::Int64);
+    assert!(config.build_gru(&store.root()).is_err());
+    assert!(store.variables().is_empty());
+    store.set_kind(Kind::Float);
+    let model = config.build_lstm(&store.root())?;
+    let options = (Kind::Float, Device::Cpu);
+    for input in [
+        Tensor::new(),
+        Tensor::from(1_f32),
+        Tensor::zeros([2, 1, 2], options),
+        Tensor::zeros([4, 3], options),
+        Tensor::zeros([2], (Kind::Double, Device::Cpu)),
+    ] {
+        assert!(model.forward(&input, None).is_err());
+    }
+    let input = Tensor::zeros([4, 2], options);
+    let valid = Tensor::zeros([4, 3], options);
+    for invalid in [
+        Tensor::new(),
+        Tensor::zeros([3], options),
+        Tensor::zeros([4, 2], options),
+        Tensor::zeros([1, 3], options),
+        Tensor::zeros([4, 3], (Kind::Double, Device::Cpu)),
+    ] {
+        assert!(model.forward(&input, Some((&invalid, &valid))).is_err());
+        assert!(model.forward(&input, Some((&valid, &invalid))).is_err());
+    }
+    assert!(
+        model
+            .forward(&input.get(0), Some((&valid.get(0), &valid)))
+            .is_err()
+    );
+    assert_eq!(
+        model.forward(&input, Some((&valid, &valid)))?.0.size(),
+        [4, 3]
+    );
+    Ok(())
+}
+
+#[test]
 fn attention_masks_block_future_and_padding_tokens_with_gradients() -> Result<()> {
     let store = VarStore::new(Device::Cpu);
     let model = MultiheadAttentionConfig::new(4, 2)
@@ -242,6 +385,67 @@ fn attention_scales_queries_before_half_precision_dot_products() -> Result<()> {
         &Tensor::full([1, 2, 2], 0.5, (Kind::Half, Device::Cpu)),
         "finite half attention weights",
     );
+    Ok(())
+}
+
+#[test]
+fn attention_separate_widths_validate_inputs_and_preserve_layout() -> Result<()> {
+    let store = VarStore::new(Device::Cpu);
+    let config = rusttorch::nn::MultiheadAttentionConfig::new(4, 2).batch_first(true);
+    for bad in [
+        config.kdim(0),
+        config.vdim(-1),
+        config.kdim(i64::MAX),
+        config.vdim(i64::MAX / 4),
+    ] {
+        assert!(bad.build(&store.root()).is_err());
+        assert!(store.variables().is_empty());
+    }
+    let model: rusttorch::nn::MultiheadAttention = config.kdim(3).vdim(5).build(&store.root())?;
+    let params = store.variables();
+    assert!(!params.contains_key("in_proj_weight"));
+    assert_eq!(params["q_proj_weight"].size(), [4, 4]);
+    assert_eq!(params["k_proj_weight"].size(), [4, 3]);
+    assert_eq!(params["v_proj_weight"].size(), [4, 5]);
+    assert_eq!(params["in_proj_bias"].size(), [12]);
+    let options = (Kind::Float, Device::Cpu);
+    let q = Tensor::randn([2, 3, 4], options);
+    let k = Tensor::randn([2, 7, 3], options);
+    let v = Tensor::randn([2, 7, 5], options);
+    let mask = AttentionMask::default();
+    let (out, maps) =
+        rusttorch::nn::MultiheadAttention::forward_per_head_t(&model, &q, &k, &v, mask, false)?;
+    assert_eq!(out.size(), [2, 3, 4]);
+    assert_eq!(maps.size(), [2, 2, 3, 7]);
+    let (combined, average) =
+        rusttorch::nn::MultiheadAttention::forward_t(&model, &q, &k, &v, mask, false)?;
+    close(&combined, &out, "unequal widths averaged attention");
+    close(
+        &average,
+        &maps.f_mean_dim(&[1_i64][..], false, None)?,
+        "mean of both heads",
+    );
+    let features = rusttorch::nn::MultiheadAttention::forward_without_weights_t(
+        &model, &q, &k, &v, mask, false,
+    )?;
+    close(&features, &out, "unequal widths output-only attention");
+    features.square().sum(Kind::Float).f_backward()?;
+    assert!(params.values().all(|p| p.grad().defined()));
+    assert!(model.forward_t(&q, &v, &k, mask, false).is_err());
+    assert!(
+        model
+            .forward_t(&q, &k, &v.narrow(1, 0, 6), mask, false)
+            .is_err()
+    );
+    assert!(model.forward_t(&q, &k, &v.get(0), mask, false).is_err());
+    assert!(
+        model
+            .forward_t(&q, &k, &v.narrow(0, 0, 1), mask, false)
+            .is_err()
+    );
+    assert!(rusttorch::nn::Module::forward(&model, &q).is_err());
+    let _packed = config.kdim(4).vdim(4).build(&(store.root() / "packed"))?;
+    assert_eq!(store.variables()["packed.in_proj_weight"].size(), [12, 4]);
     Ok(())
 }
 
@@ -642,6 +846,79 @@ fn verify(
     Ok(())
 }
 
+fn verify_cell(name: &str, case: &Value) -> Result<()> {
+    let store = VarStore::new(Device::Cpu);
+    let config = RnnCellConfig::new(2, 3).bias(case["bias"].as_bool().unwrap());
+    let input = tensor(&case["input"], true);
+    let states = case["states"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| tensor(s, true))
+        .collect::<Vec<_>>();
+    let mut inputs = vec![&input];
+    inputs.extend(states.iter());
+    let mut hidden = states.first().map(Tensor::shallow_clone);
+    let mut memory = states.get(1).map(Tensor::shallow_clone);
+    let mut outputs = Vec::new();
+    let mut memories = Vec::new();
+    let prepare = || -> Result<()> {
+        check_parameters(&store, &case["initial"], false, &format!("{name}.initial"));
+        load_parameters(&store, &case["state"])
+    };
+    rusttorch::manual_seed(127);
+    match case["family"].as_str().unwrap() {
+        "lstm" => {
+            let cell = config.build_lstm(&store.root())?;
+            prepare()?;
+            for step in input.unbind(0) {
+                let (h, c) = cell.forward(&step, hidden.as_ref().zip(memory.as_ref()))?;
+                outputs.push(h.shallow_clone());
+                memories.push(c.shallow_clone());
+                hidden = Some(h);
+                memory = Some(c);
+            }
+        }
+        family => {
+            let mut unroll =
+                |step: &dyn Fn(&Tensor, Option<&Tensor>) -> Result<Tensor>| -> Result<()> {
+                    prepare()?;
+                    for x in input.unbind(0) {
+                        let h = step(&x, hidden.as_ref())?;
+                        outputs.push(h.shallow_clone());
+                        hidden = Some(h);
+                    }
+                    Ok(())
+                };
+            match family {
+                "gru" => {
+                    let cell = config.build_gru(&store.root())?;
+                    unroll(&|x, h| cell.forward(x, h))?;
+                }
+                "tanh" | "relu" => {
+                    let activation = if family == "relu" {
+                        RnnActivation::Relu
+                    } else {
+                        RnnActivation::Tanh
+                    };
+                    let cell = config.build_rnn(&store.root(), activation)?;
+                    unroll(&|x, h| cell.forward(x, h))?;
+                }
+                _ => panic!("unknown cell {family}"),
+            }
+        }
+    }
+    let cells = (!memories.is_empty()).then(|| Tensor::stack(&memories, 0));
+    verify(
+        case,
+        &Tensor::stack(&outputs, 0),
+        &cells.iter().collect::<Vec<_>>(),
+        &inputs,
+        &store,
+        name,
+    )
+}
+
 #[test]
 #[ignore = "run through scripts/run-python-parity.sh"]
 fn sequence_python_parity() -> Result<()> {
@@ -653,6 +930,11 @@ fn sequence_python_parity() -> Result<()> {
         &fs::read(directory.join("sequence.json")).expect("read sequence fixture"),
     )
     .expect("parse sequence fixture");
+    let cells = reference["cells"].as_object().unwrap();
+    assert_eq!(cells.len(), 16);
+    for (name, case) in cells {
+        verify_cell(name, case)?;
+    }
     for (name, case) in reference["recurrent"].as_object().unwrap() {
         rusttorch::manual_seed(127);
         let store = VarStore::new(Device::Cpu);
@@ -730,6 +1012,8 @@ fn sequence_python_parity() -> Result<()> {
         rusttorch::manual_seed(127);
         let store = VarStore::new(Device::Cpu);
         let model = MultiheadAttentionConfig::new(4, 2)
+            .kdim(case["kdim"].as_i64().unwrap())
+            .vdim(case["vdim"].as_i64().unwrap())
             .batch_first(case["batch_first"].as_bool().unwrap())
             .bias(case["bias"].as_bool().unwrap())
             .dropout(case["dropout"].as_f64().unwrap())

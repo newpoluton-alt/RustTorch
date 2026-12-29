@@ -29,6 +29,35 @@ the full Jacobian size. Use a deterministic function without input mutation;
 dropout, random augmentation, integer operations and nondifferentiable points
 need different tests. Existing `.grad()` buffers are preserved.
 
+For several inputs or outputs, `gradcheck_many` tests every input-output
+derivative block. Use `gradgradcheck` as a second check when an operation
+must support double backward. Give each output a seed of exactly the same
+shape. The checker perturbs both the original inputs and the seeds to test
+how the first derivatives change.
+
+```rust
+use rusttorch::{Kind, Tensor, testing::{gradcheck_many, gradgradcheck, GradcheckOptions}};
+
+let x = Tensor::from_slice(&[0.2_f64, -0.4]);
+let y = Tensor::from(1.3_f64);
+let inputs = [&x, &y];
+let function = |a: &[Tensor]| -> rusttorch::Result<Vec<Tensor>> {
+    Ok(vec![a[0].f_mul(&a[1])?.f_sin()?, a[0].f_square()?.f_sum(Kind::Double)?])
+};
+let options = GradcheckOptions::default();
+gradcheck_many(function, &inputs, options)?;
+let u = Tensor::from_slice(&[0.4_f64, -0.2]);
+let v = Tensor::from(0.7_f64);
+gradgradcheck(function, &inputs, &[&u, &v], options)?;
+# Ok::<(), rusttorch::RustTorchError>(())
+```
+
+The inputs are copied and treated as independent variables, even if they
+share storage. With `n` input elements and `m` output elements, the first
+check needs `n * m` Jacobian entries and the second needs `n * (n + m)`.
+The default limit is 16,384 entries per check. Keep output count, order and
+individual shapes fixed throughout the check.
+
 ## Compare a refactored implementation
 
 `assert_close` returns an error with the mismatch count and first location.
@@ -107,6 +136,39 @@ whether transfer time is included. One sample times one closure call; group
 very small operations inside the closure to reduce timer overhead. Returned
 objects are kept alive through synchronization and timing, then dropped.
 
+### Compare the same CPU model across three APIs
+
+From a checkout with the locked Python environment and Cargo dependencies
+cached, run the opt-in benchmark and retain the JSON results.
+
+```sh
+. scripts/dev-env.sh
+mkdir -p target
+python scripts/benchmark-mlp.py --warmup 10 --samples 50 > target/benchmark-mlp.json
+```
+
+The script runs the [Rust benchmark](https://github.com/newpoluton-alt/RustTorch/blob/main/examples/benchmark_mlp.rs)
+in Cargo's release profile with offline dependency resolution. Use `--debug`
+for a quick smoke test. Set `RUSTTORCH_BENCH_HARDWARE` to the CPU model if
+the host blocks automatic identification. Check the recorded hardware and
+software metadata before comparing runs.
+
+Raw `tch`, RustTorch and Python PyTorch execute sequentially on CPU with one
+intra-op and one inter-op thread. Each receives identical Float32 weights
+and a fixed batch of 64 synthetic samples. The model projects 128 features
+to 256, applies ReLU and produces 32 outputs. Each inference sample times
+one forward call with gradients disabled. Each training sample times a
+forward call, mean squared error, gradient clearing, backward and a plain
+SGD update at learning rate 0.01. Warmup updates advance the same model.
+Setup, fixture transfer, compilation and verification are outside the timers.
+
+The script checks initial and final predictions and every final parameter
+against PyTorch at `rtol=1e-5`, `atol=1e-6` before printing any results.
+The JSON contains maximum absolute errors, raw seconds, mean, median and
+population variance. Repeat runs on an idle host to assess scheduling noise.
+These measurements cover one small CPU model with resident data. Input
+pipelines, accelerator performance and larger models require separate tests.
+
 ## Repeat application noise after a restart
 
 Use `TensorRng` for random noise that should be isolated from other threads and
@@ -180,8 +242,11 @@ For a full training job, include the scheduler, `GradScalerState`, an exact
 your application state. Capture the loader after a consumed batch and the
 model/optimizer after its completed update. Validate dataset identity and build
 the resumed loader from `checkpoint.state()` before restoring model state.
-Recreate training/evaluation mode explicitly. The checkpoint stores state, not
-Rust code, architecture or arbitrary native RNG snapshots.
+Recreate training or evaluation mode explicitly. For CPU dropout, enable
+`native-runtime`, include `CpuRngState::capture()?` in your progress struct,
+validate it before applying weights, then restore the stream just before the
+next stochastic operation. Rebuild the architecture in Rust. The archive
+cannot discover or restore arbitrary device generators automatically.
 
 Format, tensor and optimizer validation and staging precede live-state changes.
 Use a fresh model if a failed native device copy must not affect a running model.
@@ -192,3 +257,27 @@ typed, so `#[serde(deny_unknown_fields)]` is useful for your own schema.
 After training, use the [deployment guide](https://docs.rs/rusttorch/0.5.0/rusttorch/tutorials/deployment/) to produce an inference
 artifact. Keep a training checkpoint for continuation and choose PT2, ONNX or
 TorchScript according to the receiving application's supported operations.
+
+## Inspect dispatched operations
+
+With `native-runtime`, `profile_operators` records dispatcher names and
+inclusive CPU time on the calling thread. Parent times can include child
+times. Adding them can overstate elapsed time. The trace stops accepting
+events at the requested capacity while computation continues.
+
+```
+# #[cfg(feature = "native-runtime")]
+# {
+use rusttorch::{Tensor, profiling::profile_operators};
+let x = Tensor::from_slice(&[0.1_f32, 0.4]);
+let (result, trace) = profile_operators(100, || Ok(x.f_sin()?.f_square()?))?;
+assert_eq!(result.size(), [2]);
+assert!(trace.events.iter().any(|e| e.name == "aten::sin"));
+assert!(!trace.truncated);
+# }
+# Ok::<(), rusttorch::RustTorchError>(())
+```
+
+Use the benchmark synchronization function for asynchronous device work.
+The optional `accelerator::memory_stats` reports current and peak CUDA
+allocator counters separately. Device qualification is still pending.

@@ -1,0 +1,2629 @@
+{
+  "cases": {
+    "layouts.complex.complex": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "complex64",
+          "layout": "strided",
+          "metadata": {
+            "details": {
+              "conjugated": false,
+              "shape": [
+                2,
+                2
+              ],
+              "stride": [
+                2,
+                1
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                2
+              ],
+              "dy": [
+                2
+              ],
+              "output": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "dx": [
+                2,
+                1
+              ],
+              "dy": [
+                1
+              ],
+              "output": [
+                4,
+                2,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              2.0,
+              4.0,
+              6.0,
+              8.0
+            ],
+            "dy": [
+              1.0,
+              -2.0
+            ],
+            "output": [
+              1.0,
+              0.25,
+              2.0,
+              -0.5,
+              3.0,
+              0.25,
+              4.0,
+              -0.5
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "complex64",
+          "layout": "strided",
+          "metadata": {
+            "details": {
+              "conjugated": false,
+              "shape": [
+                2,
+                2
+              ],
+              "stride": [
+                2,
+                1
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                2
+              ],
+              "dy": [
+                2
+              ],
+              "output": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "dx": [
+                2,
+                1
+              ],
+              "dy": [
+                1
+              ],
+              "output": [
+                4,
+                2,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              2.0,
+              4.0,
+              6.0,
+              8.0
+            ],
+            "dy": [
+              1.0,
+              -2.0
+            ],
+            "output": [
+              1.0,
+              0.25,
+              2.0,
+              -0.5,
+              3.0,
+              0.25,
+              4.0,
+              -0.5
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      },
+      "mps": {
+        "outcome": "skipped",
+        "reason": "mps unavailable in this runtime"
+      }
+    },
+    "layouts.complex.imag": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "strided",
+          "metadata": {
+            "details": {
+              "conjugated": false,
+              "shape": [
+                2,
+                2
+              ],
+              "stride": [
+                2,
+                1
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                2
+              ],
+              "dy": [
+                2
+              ],
+              "output": [
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "dx": [
+                2,
+                1
+              ],
+              "dy": [
+                1
+              ],
+              "output": [
+                4,
+                2
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "dy": [
+              1.0,
+              -2.0
+            ],
+            "output": [
+              0.25,
+              -0.5,
+              0.25,
+              -0.5
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "strided",
+          "metadata": {
+            "details": {
+              "conjugated": false,
+              "shape": [
+                2,
+                2
+              ],
+              "stride": [
+                2,
+                1
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                2
+              ],
+              "dy": [
+                2
+              ],
+              "output": [
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "dx": [
+                2,
+                1
+              ],
+              "dy": [
+                1
+              ],
+              "output": [
+                4,
+                2
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "dy": [
+              1.0,
+              -2.0
+            ],
+            "output": [
+              0.25,
+              -0.5,
+              0.25,
+              -0.5
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      },
+      "mps": {
+        "outcome": "skipped",
+        "reason": "mps unavailable in this runtime"
+      }
+    },
+    "layouts.complex.polar": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "complex64",
+          "layout": "strided",
+          "metadata": {
+            "details": {
+              "conjugated": false,
+              "shape": [
+                2,
+                2
+              ],
+              "stride": [
+                2,
+                1
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                2
+              ],
+              "dy": [
+                2
+              ],
+              "output": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "dx": [
+                2,
+                1
+              ],
+              "dy": [
+                1
+              ],
+              "output": [
+                4,
+                2,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              2.0,
+              4.0,
+              6.000000476837158,
+              8.0
+            ],
+            "dy": [
+              -1.1642962505220567e-07,
+              -4.7633875510655344e-07
+            ],
+            "output": [
+              0.9689124226570129,
+              0.24740396440029144,
+              1.7551651000976562,
+              -0.9588510990142822,
+              2.9067373275756836,
+              0.7422118782997131,
+              3.5103302001953125,
+              -1.9177021980285645
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "complex64",
+          "layout": "strided",
+          "metadata": {
+            "details": {
+              "conjugated": false,
+              "shape": [
+                2,
+                2
+              ],
+              "stride": [
+                2,
+                1
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                2
+              ],
+              "dy": [
+                2
+              ],
+              "output": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "dx": [
+                2,
+                1
+              ],
+              "dy": [
+                1
+              ],
+              "output": [
+                4,
+                2,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              2.0,
+              4.0,
+              6.000000476837158,
+              8.0
+            ],
+            "dy": [
+              -1.1642962505220567e-07,
+              -4.7633875510655344e-07
+            ],
+            "output": [
+              0.9689124226570129,
+              0.24740396440029144,
+              1.7551651000976562,
+              -0.9588510990142822,
+              2.9067373275756836,
+              0.7422118782997131,
+              3.5103302001953125,
+              -1.9177021980285645
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      },
+      "mps": {
+        "outcome": "skipped",
+        "reason": "mps unavailable in this runtime"
+      }
+    },
+    "layouts.complex.resolve-conj": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "complex64",
+          "layout": "strided",
+          "metadata": {
+            "details": {
+              "conjugated": false,
+              "shape": [
+                2,
+                2
+              ],
+              "stride": [
+                2,
+                1
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                2
+              ],
+              "dy": [
+                2
+              ],
+              "output": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "dx": [
+                2,
+                1
+              ],
+              "dy": [
+                1
+              ],
+              "output": [
+                4,
+                2,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              2.0,
+              4.0,
+              6.0,
+              8.0
+            ],
+            "dy": [
+              1.0,
+              -2.0
+            ],
+            "output": [
+              1.0,
+              -0.25,
+              2.0,
+              0.5,
+              3.0,
+              -0.25,
+              4.0,
+              0.5
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "complex64",
+          "layout": "strided",
+          "metadata": {
+            "details": {
+              "conjugated": false,
+              "shape": [
+                2,
+                2
+              ],
+              "stride": [
+                2,
+                1
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                2
+              ],
+              "dy": [
+                2
+              ],
+              "output": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "dx": [
+                2,
+                1
+              ],
+              "dy": [
+                1
+              ],
+              "output": [
+                4,
+                2,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              2.0,
+              4.0,
+              6.0,
+              8.0
+            ],
+            "dy": [
+              1.0,
+              -2.0
+            ],
+            "output": [
+              1.0,
+              -0.25,
+              2.0,
+              0.5,
+              3.0,
+              -0.25,
+              4.0,
+              0.5
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      },
+      "mps": {
+        "outcome": "skipped",
+        "reason": "mps unavailable in this runtime"
+      }
+    },
+    "layouts.complex.view-as-complex": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "complex64",
+          "layout": "strided",
+          "metadata": {
+            "details": {
+              "conjugated": false,
+              "shape": [
+                2,
+                2
+              ],
+              "stride": [
+                1,
+                2
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                2
+              ],
+              "dy": [
+                2
+              ],
+              "output": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "dx": [
+                2,
+                1
+              ],
+              "dy": [
+                1
+              ],
+              "output": [
+                2,
+                4,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              2.0,
+              4.0,
+              6.0,
+              8.0
+            ],
+            "dy": [
+              1.0,
+              -2.0
+            ],
+            "output": [
+              1.0,
+              0.25,
+              3.0,
+              0.25,
+              2.0,
+              -0.5,
+              4.0,
+              -0.5
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "complex64",
+          "layout": "strided",
+          "metadata": {
+            "details": {
+              "conjugated": false,
+              "shape": [
+                2,
+                2
+              ],
+              "stride": [
+                1,
+                2
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                2
+              ],
+              "dy": [
+                2
+              ],
+              "output": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "dx": [
+                2,
+                1
+              ],
+              "dy": [
+                1
+              ],
+              "output": [
+                2,
+                4,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              2.0,
+              4.0,
+              6.0,
+              8.0
+            ],
+            "dy": [
+              1.0,
+              -2.0
+            ],
+            "output": [
+              1.0,
+              0.25,
+              3.0,
+              0.25,
+              2.0,
+              -0.5,
+              4.0,
+              -0.5
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      },
+      "mps": {
+        "outcome": "skipped",
+        "reason": "mps unavailable in this runtime"
+      }
+    },
+    "layouts.complex.view-as-real": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "strided",
+          "metadata": {
+            "details": {
+              "conjugated": false,
+              "shape": [
+                2,
+                2
+              ],
+              "stride": [
+                2,
+                1
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                2
+              ],
+              "dy": [
+                2
+              ],
+              "output": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "dx": [
+                2,
+                1
+              ],
+              "dy": [
+                1
+              ],
+              "output": [
+                4,
+                2,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              2.0,
+              4.0,
+              6.0,
+              8.0
+            ],
+            "dy": [
+              1.0,
+              -2.0
+            ],
+            "output": [
+              1.0,
+              0.25,
+              2.0,
+              -0.5,
+              3.0,
+              0.25,
+              4.0,
+              -0.5
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "strided",
+          "metadata": {
+            "details": {
+              "conjugated": false,
+              "shape": [
+                2,
+                2
+              ],
+              "stride": [
+                2,
+                1
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                2
+              ],
+              "dy": [
+                2
+              ],
+              "output": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "dx": [
+                2,
+                1
+              ],
+              "dy": [
+                1
+              ],
+              "output": [
+                4,
+                2,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              2.0,
+              4.0,
+              6.0,
+              8.0
+            ],
+            "dy": [
+              1.0,
+              -2.0
+            ],
+            "output": [
+              1.0,
+              0.25,
+              2.0,
+              -0.5,
+              3.0,
+              0.25,
+              4.0,
+              -0.5
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      },
+      "mps": {
+        "outcome": "skipped",
+        "reason": "mps unavailable in this runtime"
+      }
+    },
+    "layouts.compressed.bsc": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "bsc",
+          "metadata": {
+            "details": {
+              "indices": [
+                1,
+                0
+              ],
+              "offsets": [
+                0,
+                1,
+                2
+              ],
+              "rejected": true
+            },
+            "shapes": {
+              "output": [
+                4,
+                4
+              ],
+              "stored": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "output": [
+                4,
+                1
+              ],
+              "stored": [
+                4,
+                2,
+                1
+              ]
+            }
+          },
+          "values": {
+            "output": [
+              0.0,
+              0.0,
+              5.0,
+              6.0,
+              0.0,
+              0.0,
+              7.0,
+              8.0,
+              1.0,
+              2.0,
+              0.0,
+              0.0,
+              3.0,
+              4.0,
+              0.0,
+              0.0
+            ],
+            "stored": [
+              1.0,
+              2.0,
+              3.0,
+              4.0,
+              5.0,
+              6.0,
+              7.0,
+              8.0
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "bsc",
+          "metadata": {
+            "details": {
+              "indices": [
+                1,
+                0
+              ],
+              "offsets": [
+                0,
+                1,
+                2
+              ],
+              "rejected": true
+            },
+            "shapes": {
+              "output": [
+                4,
+                4
+              ],
+              "stored": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "output": [
+                4,
+                1
+              ],
+              "stored": [
+                4,
+                2,
+                1
+              ]
+            }
+          },
+          "values": {
+            "output": [
+              0.0,
+              0.0,
+              5.0,
+              6.0,
+              0.0,
+              0.0,
+              7.0,
+              8.0,
+              1.0,
+              2.0,
+              0.0,
+              0.0,
+              3.0,
+              4.0,
+              0.0,
+              0.0
+            ],
+            "stored": [
+              1.0,
+              2.0,
+              3.0,
+              4.0,
+              5.0,
+              6.0,
+              7.0,
+              8.0
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      }
+    },
+    "layouts.compressed.bsr": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "bsr",
+          "metadata": {
+            "details": {
+              "indices": [
+                1,
+                0
+              ],
+              "offsets": [
+                0,
+                1,
+                2
+              ],
+              "rejected": true
+            },
+            "shapes": {
+              "output": [
+                4,
+                4
+              ],
+              "stored": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "output": [
+                4,
+                1
+              ],
+              "stored": [
+                4,
+                2,
+                1
+              ]
+            }
+          },
+          "values": {
+            "output": [
+              0.0,
+              0.0,
+              1.0,
+              2.0,
+              0.0,
+              0.0,
+              3.0,
+              4.0,
+              5.0,
+              6.0,
+              0.0,
+              0.0,
+              7.0,
+              8.0,
+              0.0,
+              0.0
+            ],
+            "stored": [
+              1.0,
+              2.0,
+              3.0,
+              4.0,
+              5.0,
+              6.0,
+              7.0,
+              8.0
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "bsr",
+          "metadata": {
+            "details": {
+              "indices": [
+                1,
+                0
+              ],
+              "offsets": [
+                0,
+                1,
+                2
+              ],
+              "rejected": true
+            },
+            "shapes": {
+              "output": [
+                4,
+                4
+              ],
+              "stored": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "output": [
+                4,
+                1
+              ],
+              "stored": [
+                4,
+                2,
+                1
+              ]
+            }
+          },
+          "values": {
+            "output": [
+              0.0,
+              0.0,
+              1.0,
+              2.0,
+              0.0,
+              0.0,
+              3.0,
+              4.0,
+              5.0,
+              6.0,
+              0.0,
+              0.0,
+              7.0,
+              8.0,
+              0.0,
+              0.0
+            ],
+            "stored": [
+              1.0,
+              2.0,
+              3.0,
+              4.0,
+              5.0,
+              6.0,
+              7.0,
+              8.0
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      }
+    },
+    "layouts.compressed.csc": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "csc",
+          "metadata": {
+            "details": {
+              "indices": [
+                1,
+                0
+              ],
+              "offsets": [
+                0,
+                1,
+                2
+              ],
+              "rejected": true
+            },
+            "shapes": {
+              "output": [
+                2,
+                2
+              ],
+              "stored": [
+                2
+              ]
+            },
+            "strides": {
+              "output": [
+                2,
+                1
+              ],
+              "stored": [
+                1
+              ]
+            }
+          },
+          "values": {
+            "output": [
+              0.0,
+              -3.0,
+              2.0,
+              0.0
+            ],
+            "stored": [
+              2.0,
+              -3.0
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "csc",
+          "metadata": {
+            "details": {
+              "indices": [
+                1,
+                0
+              ],
+              "offsets": [
+                0,
+                1,
+                2
+              ],
+              "rejected": true
+            },
+            "shapes": {
+              "output": [
+                2,
+                2
+              ],
+              "stored": [
+                2
+              ]
+            },
+            "strides": {
+              "output": [
+                2,
+                1
+              ],
+              "stored": [
+                1
+              ]
+            }
+          },
+          "values": {
+            "output": [
+              0.0,
+              -3.0,
+              2.0,
+              0.0
+            ],
+            "stored": [
+              2.0,
+              -3.0
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      }
+    },
+    "layouts.compressed.csr": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "csr",
+          "metadata": {
+            "details": {
+              "indices": [
+                1,
+                0
+              ],
+              "offsets": [
+                0,
+                1,
+                2
+              ],
+              "rejected": true
+            },
+            "shapes": {
+              "output": [
+                2,
+                2
+              ],
+              "stored": [
+                2
+              ]
+            },
+            "strides": {
+              "output": [
+                2,
+                1
+              ],
+              "stored": [
+                1
+              ]
+            }
+          },
+          "values": {
+            "output": [
+              0.0,
+              2.0,
+              -3.0,
+              0.0
+            ],
+            "stored": [
+              2.0,
+              -3.0
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "csr",
+          "metadata": {
+            "details": {
+              "indices": [
+                1,
+                0
+              ],
+              "offsets": [
+                0,
+                1,
+                2
+              ],
+              "rejected": true
+            },
+            "shapes": {
+              "output": [
+                2,
+                2
+              ],
+              "stored": [
+                2
+              ]
+            },
+            "strides": {
+              "output": [
+                2,
+                1
+              ],
+              "stored": [
+                1
+              ]
+            }
+          },
+          "values": {
+            "output": [
+              0.0,
+              2.0,
+              -3.0,
+              0.0
+            ],
+            "stored": [
+              2.0,
+              -3.0
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      }
+    },
+    "layouts.nested.leaf": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "nested-strided",
+          "metadata": {
+            "details": {
+              "input_grad": false,
+              "leaf": true,
+              "rejected": true
+            },
+            "shapes": {
+              "gradient": [
+                2,
+                2,
+                2
+              ],
+              "output": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "gradient": [
+                4,
+                2,
+                1
+              ],
+              "output": [
+                4,
+                2,
+                1
+              ]
+            }
+          },
+          "values": {
+            "gradient": [
+              2.0,
+              6.0,
+              4.0,
+              8.0,
+              10.0,
+              12.0,
+              0.0,
+              0.0
+            ],
+            "output": [
+              1.0,
+              3.0,
+              2.0,
+              4.0,
+              5.0,
+              6.0,
+              -1.0,
+              -1.0
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "nested-strided",
+          "metadata": {
+            "details": {
+              "input_grad": false,
+              "leaf": true,
+              "rejected": true
+            },
+            "shapes": {
+              "gradient": [
+                2,
+                2,
+                2
+              ],
+              "output": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "gradient": [
+                4,
+                2,
+                1
+              ],
+              "output": [
+                4,
+                2,
+                1
+              ]
+            }
+          },
+          "values": {
+            "gradient": [
+              2.0,
+              6.0,
+              4.0,
+              8.0,
+              10.0,
+              12.0,
+              0.0,
+              0.0
+            ],
+            "output": [
+              1.0,
+              3.0,
+              2.0,
+              4.0,
+              5.0,
+              6.0,
+              -1.0,
+              -1.0
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      }
+    },
+    "layouts.nested.linked": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "nested-strided",
+          "metadata": {
+            "details": {
+              "input_grad": true,
+              "leaf": false,
+              "rejected": true
+            },
+            "shapes": {
+              "gradient": [
+                2,
+                2,
+                2
+              ],
+              "output": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "gradient": [
+                4,
+                2,
+                1
+              ],
+              "output": [
+                4,
+                2,
+                1
+              ]
+            }
+          },
+          "values": {
+            "gradient": [
+              2.0,
+              6.0,
+              4.0,
+              8.0,
+              10.0,
+              12.0,
+              0.0,
+              0.0
+            ],
+            "output": [
+              1.0,
+              3.0,
+              2.0,
+              4.0,
+              5.0,
+              6.0,
+              -1.0,
+              -1.0
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "nested-strided",
+          "metadata": {
+            "details": {
+              "input_grad": true,
+              "leaf": false,
+              "rejected": true
+            },
+            "shapes": {
+              "gradient": [
+                2,
+                2,
+                2
+              ],
+              "output": [
+                2,
+                2,
+                2
+              ]
+            },
+            "strides": {
+              "gradient": [
+                4,
+                2,
+                1
+              ],
+              "output": [
+                4,
+                2,
+                1
+              ]
+            }
+          },
+          "values": {
+            "gradient": [
+              2.0,
+              6.0,
+              4.0,
+              8.0,
+              10.0,
+              12.0,
+              0.0,
+              0.0
+            ],
+            "output": [
+              1.0,
+              3.0,
+              2.0,
+              4.0,
+              5.0,
+              6.0,
+              -1.0,
+              -1.0
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      }
+    },
+    "layouts.nested.pad": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "nested-strided",
+          "metadata": {
+            "details": {
+              "input_grad": true,
+              "leaf": false,
+              "rejected": true
+            },
+            "shapes": {
+              "gradient": [
+                2,
+                2,
+                2
+              ],
+              "output": [
+                2,
+                3,
+                3
+              ]
+            },
+            "strides": {
+              "gradient": [
+                4,
+                2,
+                1
+              ],
+              "output": [
+                9,
+                3,
+                1
+              ]
+            }
+          },
+          "values": {
+            "gradient": [
+              2.0,
+              6.0,
+              4.0,
+              8.0,
+              10.0,
+              12.0,
+              0.0,
+              0.0
+            ],
+            "output": [
+              1.0,
+              3.0,
+              -1.0,
+              2.0,
+              4.0,
+              -1.0,
+              -1.0,
+              -1.0,
+              -1.0,
+              5.0,
+              6.0,
+              -1.0,
+              -1.0,
+              -1.0,
+              -1.0,
+              -1.0,
+              -1.0,
+              -1.0
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "nested-strided",
+          "metadata": {
+            "details": {
+              "input_grad": true,
+              "leaf": false,
+              "rejected": true
+            },
+            "shapes": {
+              "gradient": [
+                2,
+                2,
+                2
+              ],
+              "output": [
+                2,
+                3,
+                3
+              ]
+            },
+            "strides": {
+              "gradient": [
+                4,
+                2,
+                1
+              ],
+              "output": [
+                9,
+                3,
+                1
+              ]
+            }
+          },
+          "values": {
+            "gradient": [
+              2.0,
+              6.0,
+              4.0,
+              8.0,
+              10.0,
+              12.0,
+              0.0,
+              0.0
+            ],
+            "output": [
+              1.0,
+              3.0,
+              -1.0,
+              2.0,
+              4.0,
+              -1.0,
+              -1.0,
+              -1.0,
+              -1.0,
+              5.0,
+              6.0,
+              -1.0,
+              -1.0,
+              -1.0,
+              -1.0,
+              -1.0,
+              -1.0,
+              -1.0
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      }
+    },
+    "layouts.quantized.fake-channel": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "strided",
+          "metadata": {
+            "details": {
+              "requires_grad": true
+            },
+            "shapes": {
+              "dx": [
+                2,
+                3
+              ],
+              "output": [
+                2,
+                3
+              ]
+            },
+            "strides": {
+              "dx": [
+                3,
+                1
+              ],
+              "output": [
+                3,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              0.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              0.0
+            ],
+            "output": [
+              -32.0,
+              -0.5,
+              0.5,
+              2.0,
+              3.0,
+              62.5
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "strided",
+          "metadata": {
+            "details": {
+              "requires_grad": true
+            },
+            "shapes": {
+              "dx": [
+                2,
+                3
+              ],
+              "output": [
+                2,
+                3
+              ]
+            },
+            "strides": {
+              "dx": [
+                3,
+                1
+              ],
+              "output": [
+                3,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              0.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              0.0
+            ],
+            "output": [
+              -32.0,
+              -0.5,
+              0.5,
+              2.0,
+              3.0,
+              62.5
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      }
+    },
+    "layouts.quantized.fake-tensor": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "strided",
+          "metadata": {
+            "details": {
+              "requires_grad": true
+            },
+            "shapes": {
+              "dx": [
+                2,
+                3
+              ],
+              "output": [
+                2,
+                3
+              ]
+            },
+            "strides": {
+              "dx": [
+                3,
+                1
+              ],
+              "output": [
+                3,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              0.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              0.0
+            ],
+            "output": [
+              -32.0,
+              -0.5,
+              0.5,
+              2.0,
+              3.0,
+              31.75
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "strided",
+          "metadata": {
+            "details": {
+              "requires_grad": true
+            },
+            "shapes": {
+              "dx": [
+                2,
+                3
+              ],
+              "output": [
+                2,
+                3
+              ]
+            },
+            "strides": {
+              "dx": [
+                3,
+                1
+              ],
+              "output": [
+                3,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              0.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              0.0
+            ],
+            "output": [
+              -32.0,
+              -0.5,
+              0.5,
+              2.0,
+              3.0,
+              31.75
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      }
+    },
+    "layouts.quantized.signed": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "qint8",
+          "layout": "per-channel-affine",
+          "metadata": {
+            "details": {
+              "axis": 0,
+              "integers": [
+                -128,
+                -2,
+                2,
+                6,
+                8,
+                127
+              ],
+              "scales": [
+                0.25,
+                0.5
+              ],
+              "zero_points": [
+                0,
+                2
+              ]
+            },
+            "shapes": {
+              "output": [
+                2,
+                3
+              ]
+            },
+            "strides": {
+              "output": [
+                3,
+                1
+              ]
+            }
+          },
+          "values": {
+            "output": [
+              -32.0,
+              -0.5,
+              0.5,
+              2.0,
+              3.0,
+              62.5
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "qint8",
+          "layout": "per-channel-affine",
+          "metadata": {
+            "details": {
+              "axis": 0,
+              "integers": [
+                -128,
+                -2,
+                2,
+                6,
+                8,
+                127
+              ],
+              "scales": [
+                0.25,
+                0.5
+              ],
+              "zero_points": [
+                0,
+                2
+              ]
+            },
+            "shapes": {
+              "output": [
+                2,
+                3
+              ]
+            },
+            "strides": {
+              "output": [
+                3,
+                1
+              ]
+            }
+          },
+          "values": {
+            "output": [
+              -32.0,
+              -0.5,
+              0.5,
+              2.0,
+              3.0,
+              62.5
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      }
+    },
+    "layouts.quantized.unsigned": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "quint8",
+          "layout": "per-channel-affine",
+          "metadata": {
+            "details": {
+              "axis": 0,
+              "integers": [
+                0,
+                126,
+                130,
+                134,
+                136,
+                255
+              ],
+              "scales": [
+                0.25,
+                0.5
+              ],
+              "zero_points": [
+                128,
+                130
+              ]
+            },
+            "shapes": {
+              "output": [
+                2,
+                3
+              ]
+            },
+            "strides": {
+              "output": [
+                3,
+                1
+              ]
+            }
+          },
+          "values": {
+            "output": [
+              -32.0,
+              -0.5,
+              0.5,
+              2.0,
+              3.0,
+              62.5
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "quint8",
+          "layout": "per-channel-affine",
+          "metadata": {
+            "details": {
+              "axis": 0,
+              "integers": [
+                0,
+                126,
+                130,
+                134,
+                136,
+                255
+              ],
+              "scales": [
+                0.25,
+                0.5
+              ],
+              "zero_points": [
+                128,
+                130
+              ]
+            },
+            "shapes": {
+              "output": [
+                2,
+                3
+              ]
+            },
+            "strides": {
+              "output": [
+                3,
+                1
+              ]
+            }
+          },
+          "values": {
+            "output": [
+              -32.0,
+              -0.5,
+              0.5,
+              2.0,
+              3.0,
+              62.5
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      }
+    },
+    "layouts.sparse.log-softmax": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "coo",
+          "metadata": {
+            "details": {
+              "coalesced": true,
+              "indices": [
+                [
+                  0,
+                  0,
+                  1
+                ],
+                [
+                  0,
+                  1,
+                  2
+                ]
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                3
+              ],
+              "output": [
+                2,
+                3
+              ]
+            },
+            "strides": {
+              "dx": [
+                3,
+                1
+              ],
+              "output": [
+                3,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              3.7165238857269287,
+              -3.7165236473083496,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "output": [
+              -0.12692801654338837,
+              -2.1269280910491943,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "coo",
+          "metadata": {
+            "details": {
+              "coalesced": true,
+              "indices": [
+                [
+                  0,
+                  0,
+                  1
+                ],
+                [
+                  0,
+                  1,
+                  2
+                ]
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                3
+              ],
+              "output": [
+                2,
+                3
+              ]
+            },
+            "strides": {
+              "dx": [
+                3,
+                1
+              ],
+              "output": [
+                3,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              3.7165238857269287,
+              -3.7165236473083496,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "output": [
+              -0.12692801654338837,
+              -2.1269280910491943,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      },
+      "mps": {
+        "outcome": "skipped",
+        "reason": "mps unavailable in this runtime"
+      }
+    },
+    "layouts.sparse.softmax": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "coo",
+          "metadata": {
+            "details": {
+              "coalesced": true,
+              "indices": [
+                [
+                  0,
+                  0,
+                  1
+                ],
+                [
+                  0,
+                  1,
+                  2
+                ]
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                3
+              ],
+              "output": [
+                2,
+                3
+              ]
+            },
+            "strides": {
+              "dx": [
+                3,
+                1
+              ],
+              "output": [
+                3,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              0.15992501378059387,
+              -0.15992499887943268,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "output": [
+              0.8807970881462097,
+              0.11920291930437088,
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "coo",
+          "metadata": {
+            "details": {
+              "coalesced": true,
+              "indices": [
+                [
+                  0,
+                  0,
+                  1
+                ],
+                [
+                  0,
+                  1,
+                  2
+                ]
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                3
+              ],
+              "output": [
+                2,
+                3
+              ]
+            },
+            "strides": {
+              "dx": [
+                3,
+                1
+              ],
+              "output": [
+                3,
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              0.15992501378059387,
+              -0.15992499887943268,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "output": [
+              0.8807970881462097,
+              0.11920291930437088,
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      },
+      "mps": {
+        "outcome": "skipped",
+        "reason": "mps unavailable in this runtime"
+      }
+    },
+    "layouts.sparse.sum": {
+      "cpu": {
+        "outcome": "executed",
+        "reference": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "coo",
+          "metadata": {
+            "details": {
+              "coalesced": true,
+              "indices": [
+                [
+                  0,
+                  1
+                ]
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                3
+              ],
+              "output": [
+                2
+              ]
+            },
+            "strides": {
+              "dx": [
+                3,
+                1
+              ],
+              "output": [
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              4.0
+            ],
+            "output": [
+              0.0,
+              2.0
+            ]
+          }
+        },
+        "rust": {
+          "device": "cpu",
+          "dtype": "float32",
+          "layout": "coo",
+          "metadata": {
+            "details": {
+              "coalesced": true,
+              "indices": [
+                [
+                  0,
+                  1
+                ]
+              ]
+            },
+            "shapes": {
+              "dx": [
+                2,
+                3
+              ],
+              "output": [
+                2
+              ]
+            },
+            "strides": {
+              "dx": [
+                3,
+                1
+              ],
+              "output": [
+                1
+              ]
+            }
+          },
+          "values": {
+            "dx": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              4.0
+            ],
+            "output": [
+              0.0,
+              2.0
+            ]
+          }
+        }
+      },
+      "cuda": {
+        "outcome": "skipped",
+        "reason": "cuda unavailable in this runtime"
+      },
+      "mps": {
+        "outcome": "skipped",
+        "reason": "mps unavailable in this runtime"
+      }
+    }
+  },
+  "environment": {
+    "cuda": null,
+    "devices": {
+      "cpu": "arm64"
+    },
+    "hip": null,
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "python": "3.14.7",
+    "revision": "40f76e6ad1dbc252d559f84e70a200d35de8fd97",
+    "rustc": "rustc 1.98.0 (88d9e12ae 2026-08-18)",
+    "tch": "0.26.0",
+    "torch": "2.13.0",
+    "torch_commit": "cf30153c4c131c8164ee7798e5022d810682e2cb"
+  },
+  "fingerprints": {
+    "layouts.complex.complex": "64e0f41569fa31e3d9eac760a2207332f49aecc5d948e235a15e0049e823ecc7",
+    "layouts.complex.imag": "7fa81992abe090f5e9a293b169f7ba88b1bd7f1d8d6d7300663a35dc4fc1306f",
+    "layouts.complex.polar": "5a07e8e600dbb5cba0d0ee996540bbd449811ebabeacc831a01127de8d62a11a",
+    "layouts.complex.resolve-conj": "8624cee401141f8e0405d652c603bf111256810a4e8779c13a5a5dd402d93d71",
+    "layouts.complex.view-as-complex": "5483412e837a5d7b16b826584f067c7ade7a599023a47d3d1f6011dc7acc1696",
+    "layouts.complex.view-as-real": "536ea3abe887fbb0ea4dfcb4ce48127a0633dc46ba9a953caa9ef896298b92d0",
+    "layouts.compressed.bsc": "48d78b8d02ce12081ef3d6197636647c1822145183f2cfb9143cbd8f4e91bf9e",
+    "layouts.compressed.bsr": "0ca774aed407dd1367214aae171cfa1d69765bca1c1a279ed0c5a5064d785fa6",
+    "layouts.compressed.csc": "648d97e2aef2fedff0a6a55ed9ded0c5b3eb13d741ed56c3b94ad25f10a39040",
+    "layouts.compressed.csr": "8de06c9a1dac6f39729bb28ba5e94c4fcc8b293d63ae673997330b4732aa1581",
+    "layouts.nested.leaf": "e75e2d6e9895c2331c4dda7ba044ed54e3f8f1df84881c07c4c72bebf74a3c1d",
+    "layouts.nested.linked": "5cc51e0823fbdb090c5b9f55b2612a7703dde9a06c64f78a7628bb3b9a2a8913",
+    "layouts.nested.pad": "652876a47de4e2135ecfcf17ce4787ddf5eb1430b918daec0eee337af46f26d1",
+    "layouts.quantized.fake-channel": "9d222d55fc573b5a3e0524c1cb8756ddc42631e03858116eb5368c4374d90e57",
+    "layouts.quantized.fake-tensor": "2fc42a4cd5ff92ca261674550348662bd3c5a8cf1297e56d404dd8e9b5c91552",
+    "layouts.quantized.signed": "8391db02f11a3095ec329215be3ea68b25b3039e952f9651cba1be97a930399c",
+    "layouts.quantized.unsigned": "4df7fe953f3c0bbcf9936f6910de40d641845d9105391472246186d0ac9c4c08",
+    "layouts.sparse.log-softmax": "846150a23da784acebfcb45ba1819d7743fd4eab5efe63ca878f81291c5f5463",
+    "layouts.sparse.softmax": "deb688e209529416cd93db251a6c8c9d730d639f51b26c4fc8bd92f48726c6b6",
+    "layouts.sparse.sum": "b2a057d4e5cd6f0e723f7c0ecf3dc2ca62678c044241cf5b3a59ec862be619b9"
+  },
+  "format_version": 1
+}

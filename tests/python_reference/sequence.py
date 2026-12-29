@@ -87,23 +87,72 @@ def recurrent_examples():
     return result
 
 
+def cell_examples():
+    """Unroll three observations, retaining every state and its gradient path."""
+    result = {}
+    for family, cell_type, options in [
+        ("tanh", torch.nn.RNNCell, {}),
+        ("relu", torch.nn.RNNCell, {"nonlinearity": "relu"}),
+        ("gru", torch.nn.GRUCell, {}),
+        ("lstm", torch.nn.LSTMCell, {}),
+    ]:
+        for batched in (False, True):
+            for explicit in (False, True):
+                bias = batched != explicit
+                torch.manual_seed(127)
+                model = cell_type(2, 3, bias=bias, **options)
+                initial = state_data(model)
+                assign(model)
+                batch = (2,) if batched else ()
+                x = values((3, *batch, 2), 1.5 if family == "relu" else -0.3)
+                states = []
+                if explicit:
+                    states.append(values((*batch, 3), 0.1))
+                    if family == "lstm":
+                        states.append(values((*batch, 3), -0.1))
+                state = None
+                if explicit:
+                    state = tuple(states) if family == "lstm" else states[0]
+                outputs, memories = [], []
+                for step in x.unbind():
+                    state = model(step, state)
+                    if family == "lstm":
+                        outputs.append(state[0])
+                        memories.append(state[1])
+                    else:
+                        outputs.append(state)
+                name = f"{family}_{'batch' if batched else 'single'}_{'state' if explicit else 'zero'}"
+                result[name] = {
+                    "family": family, "bias": bias, "initial": initial,
+                    "input": tensor_data(x), "states": [tensor_data(s) for s in states],
+                    **finish(model, torch.stack(outputs), [x, *states],
+                             [torch.stack(memories)] if memories else []),
+                }
+    return result
+
+
 def attention_examples():
     result = {}
-    for name, batch_first, unbatched, bias, dropout, training, causal, per_head in [
-        ("attention", False, False, True, 0., False, False, False),
-        ("attention_causal", True, False, True, 0., True, True, True),
-        ("attention_unbatched", True, True, False, 0., False, False, True),
-        ("attention_dropout", True, False, True, 0.4, True, False, False),
-        ("attention_eval", True, False, True, 0.9, False, False, False),
+    for name, batch_first, unbatched, bias, dropout, training, causal, per_head, kdim, vdim in [
+        ("attention", False, False, True, 0., False, False, False, 4, 4),
+        ("attention_causal", True, False, True, 0., True, True, True, 4, 4),
+        ("attention_unbatched", True, True, False, 0., False, False, True, 4, 4),
+        ("attention_dropout", True, False, True, 0.4, True, False, False, 4, 4),
+        ("attention_eval", True, False, True, 0.9, False, False, False, 4, 4),
+        ("separate_qkv", True, False, True, 0., True, True, True, 3, 5),
+        ("separate_k", False, False, False, 0., False, False, False, 3, 4),
+        ("separate_v", False, True, True, 0., False, False, True, 4, 5),
     ]:
         torch.manual_seed(127)
-        model = torch.nn.MultiheadAttention(4, 2, dropout=dropout, bias=bias, batch_first=batch_first)
+        model = torch.nn.MultiheadAttention(4, 2, dropout=dropout, bias=bias, batch_first=batch_first,
+                                           kdim=kdim, vdim=vdim)
         initial = state_data(model)
         assign(model)
         model.train(training)
         shape = (3, 4) if unbatched else (2, 3, 4) if batch_first else (3, 2, 4)
-        source_shape = (4, 4) if unbatched else (2, 4, 4) if batch_first else (4, 2, 4)
-        query, key, value = values(shape), values(source_shape, 0.2), values(source_shape, -0.1)
+        source = (4,) if unbatched else (2, 4) if batch_first else (4, 2)
+        query = values(shape)
+        key, value = values((*source, kdim), 0.2), values((*source, vdim), -0.1)
         padding = torch.tensor([False, False, False, True]) if unbatched else torch.tensor([[False, False, False, True], [False, False, True, False]])
         attention = torch.ones(3, 4, dtype=torch.bool).triu(1) if causal else torch.zeros(3, 4)
         if not causal:
@@ -116,6 +165,7 @@ def attention_examples():
         # Infinity is encoded as a string; Rust reconstructs it explicitly.
         padding_json = [["-inf" if v == float("-inf") else v for v in row] for row in padding.tolist()] if padding.ndim == 2 else ["-inf" if v == float("-inf") else v for v in padding.tolist()]
         result[name] = {
+            "kdim": kdim, "vdim": vdim,
             "batch_first": batch_first, "bias": bias, "dropout": dropout,
             "training": training, "causal": causal, "per_head": per_head,
             "query": tensor_data(query), "key": tensor_data(key), "value": tensor_data(value),
@@ -187,6 +237,7 @@ def generate(output_dir: Path) -> None:
         raise RuntimeError("sequence parity requires the locked PyTorch 2.13.0 environment")
     write_json(output_dir / "sequence.json", {
         "recurrent": recurrent_examples(),
+        "cells": cell_examples(),
         "attention": attention_examples(),
         "transformer": transformer_examples(),
     })
