@@ -384,7 +384,7 @@ rows; duplicate crate versions are preserved.
 | `pastey` | `0.2.3` | `MIT OR Apache-2.0` |
 | `pbkdf2` | `0.11.0` | `MIT OR Apache-2.0` |
 | `percent-encoding` | `2.3.2` | `MIT OR Apache-2.0` |
-| `pin-project-lite` | `0.2.17` | `Apache-2.0 OR MIT` |
+| `pin-project-lite` | `0.2.19` | `Apache-2.0 OR MIT` |
 | `pkg-config` | `0.3.34` | `MIT OR Apache-2.0` |
 | `png` | `0.18.1` | `MIT OR Apache-2.0` |
 | `portable-atomic` | `1.15.0` | `Apache-2.0 OR MIT` |
@@ -430,9 +430,9 @@ rows; duplicate crate versions are preserved.
 | `safetensors` | `0.3.3` | `Apache-2.0` |
 | `semver` | `1.0.28` | `MIT OR Apache-2.0` |
 | `seq-macro` | `0.3.6` | `MIT OR Apache-2.0` |
-| `serde` | `1.0.229` | `MIT OR Apache-2.0` |
-| `serde_core` | `1.0.229` | `MIT OR Apache-2.0` |
-| `serde_derive` | `1.0.229` | `MIT OR Apache-2.0` |
+| `serde` | `1.0.230` | `MIT OR Apache-2.0` |
+| `serde_core` | `1.0.230` | `MIT OR Apache-2.0` |
+| `serde_derive` | `1.0.230` | `MIT OR Apache-2.0` |
 | `serde_json` | `1.0.151` | `MIT OR Apache-2.0` |
 | `sha1` | `0.10.7` | `MIT OR Apache-2.0` |
 | `sha2` | `0.10.9` | `MIT OR Apache-2.0` |
