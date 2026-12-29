@@ -10,6 +10,7 @@ static SEED: Mutex<()> = Mutex::new(());
 #[test]
 fn lazy_linear_registers_once_and_reuses_learned_parameters() -> Result<()> {
     let _guard = SEED.lock().unwrap();
+    rusttorch::manual_seed(719);
     let mut store = VarStore::new(Device::Cpu);
     let layer =
         rusttorch::lazy::LazyLinearConfig::new(2).build(&(store.root().set_group(3) / "head"))?;
@@ -35,9 +36,17 @@ fn lazy_linear_registers_once_and_reuses_learned_parameters() -> Result<()> {
     let input = x.reshape([1, 1, 3]).repeat([3, 2, 1]).transpose(0, 1);
     let expected = layer.forward(&input)?;
     assert_eq!(expected.size(), [2, 3, 2]);
+    let weight = layer.weight().unwrap().data_ptr();
+    let bias = layer.bias().unwrap().data_ptr();
     let regular = rusttorch::lazy::LazyLinear::into_linear(layer)?;
-    store.freeze();
+    assert_eq!(regular.weight().data_ptr(), weight);
+    assert_eq!(regular.bias().unwrap().data_ptr(), bias);
     assert!(regular.forward(&input)?.f_equal(&expected)?);
+    store.freeze();
+    // Frozen parameters can select a different float32 kernel for strided inputs.
+    let frozen = regular.forward(&input)?;
+    assert!(!frozen.requires_grad());
+    assert!(frozen.f_allclose(&expected, 1e-6, 1e-6, false)?);
     Ok(())
 }
 

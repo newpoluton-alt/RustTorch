@@ -72,9 +72,13 @@ struct Custom : torch::autograd::Function<Custom> {
 
 struct Unary {
   std::string name;
+  // Destroy the library first. A capture's destructor may itself use the
+  // dispatcher, so keep the callback alive until deregistration unlocks.
+  Fn keep_alive;
   torch::Library lib;
   Unary(const char* local_name, Fn fn)
       : name(std::string("rusttorch::") + local_name),
+        keep_alive(fn),
         lib(torch::Library::FRAGMENT,"rusttorch",std::nullopt,__FILE__,__LINE__) {
     auto schema = std::string(local_name) + "(Tensor input) -> Tensor";
     lib.def(schema.c_str(), [fn](const at::Tensor& x) -> at::Tensor {

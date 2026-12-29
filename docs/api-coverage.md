@@ -655,7 +655,7 @@ Each entry is independently scoped. Supported applies only to its written scope;
 - **Scope:** Native-runtime dispatcher fragments register pure unary tensor functions under rusttorch with a non-aliasing tensor result. CPU tests cover duplicate rejection, reverse gradients, panics, removal and repeat registration.
 - **Pinned source:** [`torch/library.py`](https://github.com/pytorch/pytorch/blob/cf30153/torch/library.py)
 - **Evidence:** [`tests/callbacks.rs::operators_register_call_and_unregister_through_dispatch`](../tests/callbacks.rs)
-- **Notes:** One fixed Tensor to Tensor schema only. No Python custom\_op decorators, mutation, abstract implementations, dispatch-key overrides or stable extension ABI. Registrations must outlive consumers.
+- **Notes:** One fixed Tensor to Tensor schema only. No Python custom\_op decorators, mutation, abstract implementations, dispatch-key overrides or stable extension ABI. Registration is unsafe. Synchronize all users before drop and retain registrations for the process lifetime if graphs or caches can reference the schema.
 
 ### `linalg`
 

@@ -48,16 +48,33 @@ fn hook_recovers_after_failure_and_releases_callbacks() -> Result<()> {
 }
 #[test]
 fn operators_register_call_and_unregister_through_dispatch() -> Result<()> {
-    let op = rusttorch::UnaryOperator::register("weighted_test", |x| Ok(x.f_square()?))?;
-    assert!(UnaryOperator::register("weighted_test", |x| Ok(x.shallow_clone())).is_err());
+    let live = Arc::new(());
+    let token = live.clone();
+    // SAFETY: only this test uses this name. Dispatch is synchronous,
+    // with no graph capture or outstanding native consumers on drop.
+    let op = unsafe {
+        rusttorch::UnaryOperator::register("weighted_test", move |x| {
+            let _keep = &token;
+            Ok(x.f_square()?)
+        })?
+    };
+    // SAFETY: no users are active during this duplicate registration.
+    assert!(
+        unsafe { UnaryOperator::register("weighted_test", |x| Ok(x.shallow_clone())) }.is_err()
+    );
     let x = Tensor::from(3_f32).set_requires_grad(true);
     let y = op.call(&x)?;
     assert_eq!(y.double_value(&[]), 9.);
     y.f_backward()?;
     assert_eq!(x.grad().double_value(&[]), 6.);
+    drop(y);
     drop(op);
-    let again = UnaryOperator::register("weighted_test", |_| panic!("contained"))?;
+    assert_eq!(Arc::strong_count(&live), 1);
+    // SAFETY: the previous registration is gone and the only call
+    // returns before the new handle drops.
+    let again = unsafe { UnaryOperator::register("weighted_test", |_| panic!("contained"))? };
     assert!(again.call(&x).is_err());
-    assert!(UnaryOperator::register("evil::name", |_| panic!()).is_err());
+    // SAFETY: rejected name, no callers.
+    assert!(unsafe { UnaryOperator::register("evil::name", |_| panic!()) }.is_err());
     Ok(())
 }

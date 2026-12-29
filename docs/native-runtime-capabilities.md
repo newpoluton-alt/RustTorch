@@ -50,7 +50,7 @@ direct value comparisons against the pinned Python implementation.
 |---|---|---|
 | Override a derivative | `autograd::custom_backward` | One floating input and a precomputed floating output. The callback receives the saved input and the upstream gradient. |
 | Transform an accumulated contribution | `autograd::register_hook` | Installing a hook is unsafe. Serialize hook changes and removal, including handle drop, with all backward passes through aliases. |
-| Register a dispatcher operation | `UnaryOperator::register` | A pure unary function with a copied result. Keep the registration alive through the last call or graph use. |
+| Register a dispatcher operation | `UnaryOperator::register` | Registration is unsafe. Synchronize all users of the name before drop. Keep it registered for the process lifetime if graphs or caches can retain the schema. |
 | Inspect native operations | `profiling::profile_operators` | Bounded inclusive host durations for the calling thread. The observer is disabled between sessions. Device kernels can still be queued. |
 | Share data with another CPU runtime | `interop::DlPack` | Safe export makes a private copy. Unsafe shared export requires stable storage and synchronized access until the final alias dies. Import consumes the lease once. |
 | Run a compiled model | `deployment::AotiModel` | Only trusted, compatible native packages with the exact single Float32 CPU input signature. A wrong signature can cause memory errors. Portable PT2 has its own reader. |

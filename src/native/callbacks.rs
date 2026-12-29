@@ -190,14 +190,29 @@ pub fn custom_backward(
 ///
 /// ```
 /// use rusttorch::{Tensor,UnaryOperator};
-/// let op=UnaryOperator::register("square_demo",|x|Ok(x.f_square()?))?;
+/// // SAFETY: this name is private to the example. Only this call uses
+/// // it, without graph capture, and it completes before the handle drops.
+/// let op=unsafe { UnaryOperator::register("square_demo",|x|Ok(x.f_square()?))? };
 /// assert_eq!(op.call(&Tensor::from(3_f32))?.double_value(&[]),9.);
 /// # Ok::<(),rusttorch::RustTorchError>(())
 /// ```
 pub struct UnaryOperator(NonNull<c_void>);
 impl UnaryOperator {
     /// Register a named kernel with the LibTorch dispatcher.
-    pub fn register(
+    ///
+    /// # Safety
+    ///
+    /// Coordinate registration and drop with every user of this name, including
+    /// native code on other threads. Finish all dispatches and release all
+    /// cached operator handles before drop, including during unwinding. Never
+    /// unregister from a callback. JIT graphs may retain non-owning schema
+    /// pointers. Keep the registration for the lifetime of the process if
+    /// such graphs or caches can reference it.
+    ///
+    /// ```compile_fail,E0133
+    /// let _ = rusttorch::UnaryOperator::register("example", |x| Ok(x.f_neg()?));
+    /// ```
+    pub unsafe fn register(
         name: &str,
         kernel: impl Fn(&Tensor) -> Result<Tensor> + Send + Sync + 'static,
     ) -> Result<Self> {
@@ -228,7 +243,8 @@ impl UnaryOperator {
 }
 impl Drop for UnaryOperator {
     fn drop(&mut self) {
-        // SAFETY: sole owner of the dispatcher library wrapper.
+        // SAFETY: sole owner of the library wrapper. The registration
+        // contract excludes outstanding consumers, including native caches.
         unsafe { rt_drop_unary(self.0.as_ptr()) }
     }
 }
