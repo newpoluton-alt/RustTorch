@@ -632,6 +632,32 @@ impl Optimizer {
         self.groups.values().cloned().collect()
     }
 
+    pub(super) fn sgd_momentum(&self) -> Result<f64> {
+        let Algorithm::Sgd { momentum, .. } = self.algorithm else {
+            return Err(invalid("cyclic momentum requires SGD"));
+        };
+        if momentum == 0. && self.parameters.values().any(|p| p.step != 0) {
+            return Err(invalid(
+                "cannot start momentum after SGD updates without momentum buffers",
+            ));
+        }
+        Ok(momentum)
+    }
+
+    pub(super) fn apply_sgd_cycle(&mut self, rates: &[(usize, f64)], value: f64) -> Result<()> {
+        self.sgd_momentum()?;
+        if !(value > 0. && value.is_finite()) {
+            return Err(invalid("cyclic momentum must be finite and positive"));
+        }
+        self.apply_group_rates(rates)?;
+        // All fallible validation precedes the first mutation. A positive
+        // momentum retains the same slot layout for every subsequent step.
+        if let Algorithm::Sgd { momentum, .. } = &mut self.algorithm {
+            *momentum = value;
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_group_rates(&mut self, rates: &[(usize, f64)]) -> Result<()> {
         self.sync_parameters()?;
         if rates.len() != self.groups.len()

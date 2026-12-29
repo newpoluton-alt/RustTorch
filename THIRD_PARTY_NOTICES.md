@@ -209,7 +209,9 @@ pin above. No DLPack headers or native libraries are redistributed.
 Review pointer ownership, callback teardown, thread-local state and the
 C++ ABI when upgrading either dependency.
 
-The 0.6 fixtures also target `torch/optim/radam.py`, `torch/optim/rprop.py`,
+The 0.6 fixtures also target `torch/nn/modules/linear.py`,
+`torch/distributed/tensor/placement_types.py`, `torch/optim/adam.py`,
+`torch/optim/adamw.py`, `torch/serialization.py`, `torch/optim/radam.py`, `torch/optim/rprop.py`,
 `torch/nn/modules/activation.py`, `torch/utils/checkpoint.py`,
 `torch/distributions/{kl,constraints,transforms,transformed_distribution}.py`
 and `torch/nested/__init__.py` at that PyTorch revision. Tests use synthetic

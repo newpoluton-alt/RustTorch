@@ -26,13 +26,13 @@ how to use local MNIST files.
 | W2 · Runtime | [Native runtime](native-runtime-capabilities.md) adds CPU generators, unary dispatcher registration and experimental accelerator RNG, streams and events. | Exercise real accelerators, qualify lifetimes across devices and widen schemas and dispatch keys. |
 | W3 · Tensors | [113 pointwise functions, 79 methods and 20 layout comparisons](tensor-workflows.md) include compressed sparse, nested, complex and quantized tensors. | More overloads, batched sparse layouts, jagged sequences, quantization workflows and derivatives. |
 | W4 · Autograd | [Derivative products, forward AD, vmap and deterministic recomputation](differentiation.md), plus native custom backward and gradient hooks. | Transform composition, arbitrary argument trees, automatic checkpoint replay and stochastic blocks. |
-| W5 · Neural networks | [Packed RNN, GRU and LSTM](sequence-models.md), recurrent cells, separate attention widths and [activation layers](training.md). | Recursive module behavior, lazy modules, parametrizations and further layers. |
-| W6 · Training | [RAdam, Rprop and nine schedules](training.md) with group updates and restart checks. | Momentum cycling, fused updates, closure optimizers and full mixed precision policies. |
+| W5 · Neural networks | [Packed RNN, GRU and LSTM](sequence-models.md), recurrent cells, separate attention widths and [activation layers](training.md), plus [lazy linear initialization](differentiation.md). | Recursive module behavior, parametrizations and further layers. |
+| W6 · Training | [RAdam, Rprop and ten schedules](training.md) including triangular SGD momentum cycling with restart checks. | Additional momentum policies, fused updates, closure optimizers and full mixed precision policies. |
 | W7 · Probability | [Scalar constraints, transformed Normal, continuous families and KL](differentiation.md) for selected pairs. | Event distributions, cross-family KL, general base distributions and registries. |
 | W8 · Loading | [Process-backed tensor batches](../crates/rusttorch-data/README.md) with file IPC, timeouts and direct child cleanup. Stream batching can be worker-local. | Persistent child pools, descendant management, broader shared memory and exact local stream resume. |
-| W9 · State | [Binary optimizer checkpoints](checkpoint-compatibility.md) read v1 and v2. CPU DLPack supports explicit storage sharing. | Python optimizer formats, distributed checkpoint interchange and accelerator DLPack. |
+| W9 · State | [Binary optimizer checkpoints](checkpoint-compatibility.md) read v1 and v2. CPU DLPack supports explicit storage sharing. Named Adam and AdamW checkpoints can cross languages. | Other Python optimizer formats, distributed checkpoint interchange and accelerator DLPack. |
 | W10 · Deployment | [TorchScript function capture, PT2 and ONNX CNN operations](deployment.md) plus a trusted static CPU AOTInductor loader. | Dynamic graphs, training compilation, more ONNX operators and general compiled signatures. |
-| W11 · Distributed | [TCP groups and sharded training](distributed-training.md) plus native c10d FileStore tested with Python. | Native Gloo and NCCL collectives, complete DDP and FSDP, DTensor and multi-node qualification. |
+| W11 · Distributed | [TCP groups and sharded training](distributed-training.md) plus one-axis CPU DTensor placements and native c10d FileStore tested with Python. | Native Gloo and NCCL collectives, complete DDP and FSDP, multidimensional meshes and multi-node qualification. |
 | W12 · Tools | [Derivative checks and a three-way CPU benchmark](framework-tools.md), native dispatcher timing and experimental CUDA allocator counters. | GPU kernel timing, memory attribution and broader testing utilities. |
 | W13 · Ecosystem | [RGB and geometry transforms, audio pre-emphasis and deltas](domain-data.md) plus tensor fake quantization. | Full extension libraries, model catalogs and quantized model conversion. |
 | W14 · Qualification | [Required-device runs](backend-parity.md#require-a-device), cross-platform CI lanes and nine-crate package checks. | Review real accelerator and platform results, verify registry availability, then attest release artifacts. |
@@ -52,7 +52,7 @@ measure different things and must not be added together.
 
 | Next decision | Evidence required |
 |---|---|
-| Close uncovered interfaces | Resolve 8,825 Python routes, 816 ATen routes and 71 capability obligations. For each, connect a real Rust implementation or explicit interop contract to a test. |
+| Close uncovered interfaces | Resolve 8,807 Python routes, 816 ATen routes and 71 capability obligations. For each, connect a real Rust implementation or explicit interop contract to a test. |
 | Extend behavioral checks | Check defaults, gradients, mutations, edge cases and errors. The current matrix has 232 CPU passes, three previously recorded MPS passes, 218 pending MPS observations, 11 upstream-inapplicable MPS cases and 232 pending CUDA observations. |
 | Qualify production backends | Run the distributed tests in a network-enabled environment. Exercise native collectives, multi-host failure recovery and backend-specific precision and memory behavior on the target machines. |
 | Complete deployment and release checks | Validate compiled packages, graph capture, training compilation, extension libraries, package consumers and platform builds before expanding the published support claims. |
@@ -78,7 +78,7 @@ measure different things and must not be added together.
 - RNN, LSTM, GRU, masked multi-head attention and Transformer encoder/decoder
   layers, stacks and complete sequence-to-sequence models.
 - Configurable losses; Adam, AdamW, RMSprop, SGD, Adagrad, Adadelta, Adamax, RAdam and Rprop,
-  parameter groups, nine schedulers, exact optimizer state restoration,
+  parameter groups, ten schedulers, exact optimizer state restoration,
   gradient accumulation/clipping, CUDA autocast and dense-gradient scaling.
 - Typed datasets, dataset adapters, local and distributed sampling, collation,
   bounded workers, deterministic transforms, sharded streams, and exact resume

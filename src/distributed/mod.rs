@@ -29,9 +29,11 @@
 pub use crate::native::objects::FileStore;
 
 mod process;
+mod tensor;
 mod training;
 
 pub use process::{GroupOptions, ProcessGroup, ReduceOp};
+pub use tensor::{DTensor, Placement, shard_size_and_offset};
 pub use training::{
     ConsolidatedCheckpoint, DistributedDataParallel, ShardedCheckpoint, ShardedTrainer,
 };

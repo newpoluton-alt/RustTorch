@@ -26,6 +26,7 @@ cargo test --locked --test python_parity --test nn_spatial --test nn_sequence \
     --test training_losses --test amp --test optim_state --test tensor_workflows \
     --test autograd --test distributions --test distributed --test deployment \
     --test packed_sequence --test extra_schedulers --test derivative_checks \
+    --test cyclic_lr --test lazy_linear --test checkpoint_interop --test dtensor \
     --test activation_layers --test activation_checkpoint --test probability --test capture --test adaptive_optim \
     --test continuous --test framework_tools -- --ignored --nocapture
 cargo test --locked -p rusttorch-data --test stream_workers -- --ignored --nocapture

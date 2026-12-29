@@ -7,6 +7,12 @@ or graph-format stability.
 
 ## 0.6.0 - 2026-12-29
 
+- Infer input width with `lazy::LazyLinear`, cycle SGD learning rates and
+  momentum together and [transfer named Adam or AdamW state](docs/checkpoint-compatibility.md#resume-named-adam-training-across-languages)
+  between Python and Rust.
+- [Partition CPU tensors](docs/distributed-training.md#split-a-tensor-across-one-rank-axis)
+  across one rank axis with explicit replicas, uneven shards and partial sums.
+
 - Construct compressed sparse matrices, strided nested tensors and complex
   views. Add per-channel quantization, fake quantization and 20 paired layout
   checks. The [coverage report](docs/api-coverage.md) describes the exact scope.

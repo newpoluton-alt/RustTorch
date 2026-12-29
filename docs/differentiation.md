@@ -114,6 +114,34 @@ random draws, training dropout, buffer updates and input mutation. Copying
 weights and retaining tensors in closure captures can outweigh the discarded
 intermediates. `saved_input_elements()` counts the input copies only.
 
+## Infer the input width of a linear layer
+
+Use `LazyLinearConfig` when preprocessing determines the feature width.
+The first forward pass infers the final input dimension and registers
+`weight` and optional `bias` at the chosen path. To initialize without a
+prediction, supply an example with the same dtype and device as the store.
+
+```rust
+use rusttorch::{Device, Tensor, lazy::LazyLinearConfig, nn::VarStore, optim::Adam};
+
+fn main() -> rusttorch::Result<()> {
+    let store = VarStore::new(Device::Cpu);
+    let head = LazyLinearConfig::new(2).build(&(store.root() / "head"))?;
+    let example = Tensor::from_slice(&[1_f32, 2., 3.]);
+    head.initialize_parameters(&example)?;
+    let head = head.into_linear()?;
+    let _optimizer = Adam::builder().build(&store)?;
+    assert_eq!(head.forward(&example)?.size(), [2]);
+    Ok(())
+}
+```
+
+Give each layer its own path. Input and output widths must be positive.
+Leading dimensions can change across batches. Initialize before constructing
+the optimizer or saving a checkpoint so the store includes the parameters.
+To restore weights, call `into_linear()` first to release the store borrow.
+The conversion preserves parameter storage and consumes no random draws.
+
 ## Learn a separate negative slope per channel
 
 For `[batch, channels, ...]` inputs, `PReLUConfig::new(channels)` registers a

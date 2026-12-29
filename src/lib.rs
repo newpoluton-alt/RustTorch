@@ -181,6 +181,7 @@ pub mod error;
 pub mod graph;
 pub mod interop;
 pub mod layouts;
+pub mod lazy;
 #[cfg(feature = "native-runtime")]
 mod native;
 #[cfg(feature = "native-runtime")]

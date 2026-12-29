@@ -365,6 +365,35 @@ Save the scheduler with the matching optimizer and weights. Deserialize it
 directly on resume. Reconstructing a fresh `LinearLr` or `ConstantLr` would
 apply the initial scaling a second time.
 
+### Cycle SGD momentum and learning rate together
+
+`CyclicLr` applies a triangular schedule after each successful batch update.
+The example raises the rate from 0.001 to 0.01 over 20 updates while lowering
+momentum from 0.9 to 0.8. Both settings return to their starting values over
+the next 40 updates. All parameter groups follow the same bounds.
+
+```rust
+use rusttorch::{DeviceSpec, Kind, Result, Tensor, nn::Sequential, optim::{CyclicLr, Sgd}};
+
+fn main() -> Result<()> {
+    let net = Sequential::builder().linear(3, 1).build(DeviceSpec::Cpu)?;
+    let mut optimizer = Sgd::builder().build(net.var_store())?;
+    let mut cycle = CyclicLr::new(&mut optimizer, 0.001, 0.01, 20, 40, 0.8, 0.9)?;
+    let x = Tensor::ones([8, 3], (Kind::Float, net.device()));
+    optimizer.backward_step(&net.forward(&x)?.square().mean(Kind::Float))?;
+    cycle.step(&mut optimizer)?;
+    assert_eq!(cycle.epoch(), 1);
+    Ok(())
+}
+```
+
+Attach before the first SGD update or to SGD already using momentum. Keep
+both momentum bounds positive. Save the scheduler as checkpoint progress
+at the same batch boundary as the optimizer. On restart, restore both and
+continue with the next batch. Constructing a new schedule resets the rates
+and momentum. A scheduler step rejects conflicting rates, momentum or group
+identities before applying an update.
+
 ## Scale gradients for mixed precision
 
 Use `amp::autocast_for(Device::Cuda(index), true, closure)` around the forward

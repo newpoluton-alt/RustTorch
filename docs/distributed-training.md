@@ -255,3 +255,31 @@ inputs or deliberately raise `GroupOptions::max_message_bytes`. TCP is
 unencrypted and has no peer authentication. Run mutually trusted workers on a
 controlled network. Session names prevent accidental run mixing; they are not
 credentials. This backend makes no multi-node throughput claim.
+
+## Split a tensor across one rank axis
+
+`DTensor` represents one detached CPU tensor per rank. Use `from_replicated`
+when all workers already have identical input. For example, splitting five
+columns among three ranks produces local widths of two, two and one. A short
+axis can produce empty trailing shards. `from_local` accepts a validated
+shard, replica or full-size summand and the global dimensions.
+
+```
+use rusttorch::{Kind, Device, Tensor, distributed::{DTensor, Placement}};
+let full = Tensor::arange(10, (Kind::Int64, Device::Cpu)).view([2, 5]);
+let rank_two = DTensor::from_replicated(&full, Placement::Shard(1), 2, 3)?;
+assert_eq!(rank_two.global_shape(), [2, 5]);
+assert_eq!(rank_two.to_local()?.size(), [2, 1]);
+# Ok::<(),rusttorch::RustTorchError>(())
+```
+
+All ranks must use the same group and collective order. To switch axes use
+`shard.redistribute(&mut group, Placement::Shard(0))`. The group first
+checks global shape, dtype and source and target placements. Shards are padded
+for communication and trimmed before concatenation. `full_tensor` sums
+`PartialSum` contributions. Replicas require identical starting values.
+
+These operations make private copies and materialize the full tensor on each
+rank. Budget for the full value, padding and communication buffers. Use the
+sharded trainer when the optimizer state must stay partitioned. This API has
+no automatic distributed autograd, multidimensional meshes or GPU transport.

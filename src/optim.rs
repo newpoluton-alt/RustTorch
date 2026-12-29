@@ -58,7 +58,7 @@ pub use adaptive::{RAdam, Rprop};
 mod schedulers;
 mod stateful;
 pub use schedulers::{
-    ConstantLr, CosineAnnealingLr, CosineAnnealingWarmRestarts, ExponentialLr, LinearLr,
+    ConstantLr, CosineAnnealingLr, CosineAnnealingWarmRestarts, CyclicLr, ExponentialLr, LinearLr,
     MultiStepLr, PlateauMode, PolynomialLr, ReduceLrOnPlateau, StepLr, ThresholdMode,
 };
 use stateful::Algorithm;

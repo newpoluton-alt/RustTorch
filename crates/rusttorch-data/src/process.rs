@@ -23,12 +23,14 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn create() -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let mut builder = DirBuilder::new();
+        let builder = DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
+            let mut private = builder;
+            private.mode(0o700);
+            private
+        };
         for _ in 0..64 {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let dir = env::temp_dir().join(format!("rusttorch-batch-{}-{id}", std::process::id()));

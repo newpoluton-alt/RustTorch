@@ -78,7 +78,9 @@ macro_rules! accessors {
 }
 
 mod curves;
+mod cyclic;
 pub use curves::{ConstantLr, CosineAnnealingWarmRestarts, LinearLr, PolynomialLr};
+pub use cyclic::CyclicLr;
 
 /// Multiplies every learning rate by `gamma` after each `step_size` epochs.
 ///
